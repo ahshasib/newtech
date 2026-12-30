@@ -186,6 +186,14 @@ export const productUpsertSchema = z.object({
   flashSale: z.boolean().optional(),
   onlineExclusive: z.boolean().optional(),
   preOrder: z.boolean().optional(),
+  videoUrl: z.string().trim().max(1000).refine(
+    (val) => val === '' || val.startsWith('/') || /^https?:\/\//i.test(val),
+    { message: 'Video URL must be an http(s) URL or a relative path.' }
+  ).optional(),
+  videoPath: z.string().trim().max(300).optional(),
+  videoProvider: z.enum(['', 'supabase', 'cloudinary', 'external']).optional(),
+  videoMimeType: z.enum(['', 'video/mp4', 'video/webm']).optional(),
+  videoSize: z.coerce.number().int().min(0).max(26_214_400).optional(),
 });
 
 const safeMediaUrlSchema = z
@@ -196,6 +204,27 @@ const safeMediaUrlSchema = z
     (val) => val === '' || val.startsWith('/') || /^https?:\/\//i.test(val),
     { message: 'Image URL must be an http(s) URL or a relative path.' }
   );
+
+export const PRODUCT_VIDEO_MAX_BYTES = 25 * 1024 * 1024; // 25 MB
+
+export const safeVideoUrlSchema = z
+  .string()
+  .trim()
+  .max(1000)
+  .refine(
+    (val) => val === '' || val.startsWith('/') || /^https?:\/\//i.test(val),
+    { message: 'Video URL must be an http(s) URL or a relative path.' }
+  );
+
+export const productVideoUploadRequestSchema = z.object({
+  mimeType: z.enum(['video/mp4', 'video/webm']),
+  fileSize: z.coerce.number().int().min(1).max(PRODUCT_VIDEO_MAX_BYTES),
+  productId: z.string().trim().max(100).optional(),
+});
+
+export const productVideoDiscardSchema = z.object({
+  videoPath: z.string().trim().min(1).max(300),
+});
 
 export const productPatchSchema = z.object({
   name: z.string().trim().min(2).max(180).optional(),
@@ -225,6 +254,11 @@ export const productPatchSchema = z.object({
   flashSale: z.boolean().optional(),
   onlineExclusive: z.boolean().optional(),
   preOrder: z.boolean().optional(),
+  videoUrl: safeVideoUrlSchema.optional(),
+  videoPath: z.string().trim().max(300).optional(),
+  videoProvider: z.enum(['', 'supabase', 'cloudinary', 'external']).optional(),
+  videoMimeType: z.enum(['', 'video/mp4', 'video/webm']).optional(),
+  videoSize: z.coerce.number().int().min(0).max(PRODUCT_VIDEO_MAX_BYTES).optional(),
 });
 
 export const categoryPatchSchema = z.object({

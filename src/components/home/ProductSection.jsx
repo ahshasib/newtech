@@ -4,6 +4,14 @@ import ProductCard from '../products/ProductCard.jsx';
 import { useLanguage } from '../../context/LanguageContext.jsx';
 import SectionHeading, { getSectionUnderlineClass } from './SectionHeading.jsx';
 
+const SURFACE_STYLES = {
+  default: '',
+  flash:
+    'rounded-3xl border border-sky-200/80 dark:border-sky-500/20 bg-gradient-to-br from-[#eff6ff] via-[#f5faff] to-[#e7f2ff] dark:from-[#0c1a30] dark:via-[#0d1c33] dark:to-[#0a1526] p-4 sm:p-6 lg:p-7',
+  soft:
+    'rounded-3xl border border-slate-200/80 dark:border-slate-800/80 bg-[#eef4fb]/75 dark:bg-[#0b1526]/80 p-4 sm:p-6 lg:p-7',
+};
+
 export default function ProductSection({
   id,
   title,
@@ -18,13 +26,16 @@ export default function ProductSection({
   headerRight,
   headingVariant,
   headingIcon,
+  surfaceVariant = 'default',
 }) {
   const { t } = useLanguage();
   const resolvedSeeAll = seeAllLabel || t('home.seeAll');
+  const surfaceClass = SURFACE_STYLES[surfaceVariant] || '';
 
   return (
     <section id={id} className="max-w-[1380px] mx-auto px-4 mt-12">
-      <div className="relative flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5 pb-3.5 border-b border-slate-200 dark:border-slate-800">
+      <div className={surfaceClass}>
+      <div className="relative flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5 pb-3.5 border-b border-slate-200/90 dark:border-slate-800">
         {headingVariant ? (
           <SectionHeading
             title={title}
@@ -49,20 +60,35 @@ export default function ProductSection({
           {headerRight}
           {tabs && tabs.length > 0 && (
             <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#131d31] border border-transparent dark:border-slate-800 rounded-lg overflow-x-auto no-scrollbar">
-              {tabs.map((tab) => (
-                <button
-                  key={tab.value}
-                  type="button"
-                  onClick={() => onTabChange(tab.value)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap transition-colors ${
-                    activeTab === tab.value
-                      ? 'bg-white dark:bg-[#0e74e4] text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              {tabs.map((tab) => {
+                const isActive = activeTab === tab.value;
+                const tabClass = `px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap transition-colors ${
+                  isActive
+                    ? 'bg-white dark:bg-[#0e74e4] text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-[#0b63ce] dark:hover:text-sky-300'
+                }`;
+                if (tab.to) {
+                  return (
+                    <Link
+                      key={tab.value}
+                      to={tab.to}
+                      className={tabClass}
+                    >
+                      {tab.label}
+                    </Link>
+                  );
+                }
+                return (
+                  <button
+                    key={tab.value}
+                    type="button"
+                    onClick={() => onTabChange?.(tab.value)}
+                    className={tabClass}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
           )}
           <Link
@@ -86,6 +112,7 @@ export default function ProductSection({
           ))}
         </div>
       )}
+      </div>
     </section>
   );
 }

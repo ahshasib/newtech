@@ -386,3 +386,151 @@ export async function deleteStoredImage(
     // Non-blocking storage cleanup
   }
 }
+
+// =============================================================================
+// PRODUCT VIDEO STORAGE HELPERS (Dedicated public bucket: product-videos)
+// Direct-to-Storage signed uploads — keeps Express JSON limits untouched.
+// =============================================================================
+export const PRODUCT_VIDEO_BUCKET = 'product-videos';
+export const PRODUCT_VIDEO_MAX_BYTES = 25 * 1024 * 1024; // 25 MB
+
+const ALLOWED_VIDEO_MIMES: Record<string, string> = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+};
+
+const PRODUCT_VIDEO_PATH_RE = /^videos\/[A-Za-z0-9_-]{1,80}\/\d+-[0-9a-f]{16}\.(?:mp4|webm)$/;
+
+export function isValidProductVideoPath(videoPath?: string | null): videoPath is string {
+  if (!videoPath || typeof videoPath !== 'string') return false;
+  const trimmed = videoPath.trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.startsWith('/')) return false;
+  return PRODUCT_VIDEO_PATH_RE.test(trimmed);
+}
+
+export function isValidSupabaseVideoUrl(url?: string | null, expectedPath?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const baseUrl = serverEnv.supabaseUrl.replace(/\/+$/, '');
+  if (!baseUrl) return false;
+  const prefix = `${baseUrl}/storage/v1/object/public/${PRODUCT_VIDEO_BUCKET}/`;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith(prefix)) return false;
+  if (expectedPath) {
+    const cleanPath = expectedPath.trim();
+    return trimmed === `${prefix}${cleanPath}`;
+  }
+  const rest = trimmed.slice(prefix.length).split('?')[0];
+  return isValidProductVideoPath(rest);
+}
+
+export interface ProductVideoUploadTarget {
+  bucket: string;
+  path: string;
+  token: string;
+  signedUrl: string;
+  publicUrl: string;
+  mimeType: string;
+  maxBytes: number;
+}
+
+/**
+ * Mints a one-time Supabase Storage signed upload URL in the dedicated
+ * `product-videos` bucket using the authenticated admin's Supabase client
+ * (enforced by Storage RLS policy `product_videos_admin_insert`).
+ */
+export async function createProductVideoUploadTarget(
+  client: SupabaseClient,
+  opts: { mimeType: string; fileSize: number; productId?: string }
+): Promise<ProductVideoUploadTarget> {
+  const mimeType = String(opts.mimeType || '').toLowerCase().trim();
+  const ext = ALLOWED_VIDEO_MIMES[mimeType];
+  if (!ext) {
+    throw new Error('Only MP4 and WebM video files are allowed.');
+  }
+  const size = Math.floor(Number(opts.fileSize || 0));
+  if (!Number.isFinite(size) || size <= 0 || size > PRODUCT_VIDEO_MAX_BYTES) {
+    throw new Error('Video file must be between 1 byte and 25 MB.');
+  }
+
+  const rawSegment = String(opts.productId || 'draft')
+    .trim()
+    .replace(/[^A-Za-z0-9_-]/g, '')
+    .slice(0, 64);
+  const safeSegment = rawSegment || 'draft';
+  const uniqueName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${ext}`;
+  const storagePath = `videos/${safeSegment}/${uniqueName}`;
+
+  const { data, error } = await client.storage
+    .from(PRODUCT_VIDEO_BUCKET)
+    .createSignedUploadUrl(storagePath);
+
+  if (error || !data?.token || !data?.signedUrl) {
+    const msg = String(error?.message || 'Could not create signed video upload URL.');
+    throw new Error(
+      msg.includes('Bucket not found')
+        ? 'Storage bucket "product-videos" not created yet. Run migration 018_product_video_support.sql in Supabase SQL Editor.'
+        : msg
+    );
+  }
+
+  const { data: publicUrlData } = client.storage.from(PRODUCT_VIDEO_BUCKET).getPublicUrl(storagePath);
+
+  return {
+    bucket: PRODUCT_VIDEO_BUCKET,
+    path: storagePath,
+    token: data.token,
+    signedUrl: data.signedUrl,
+    publicUrl: publicUrlData.publicUrl,
+    mimeType,
+    maxBytes: PRODUCT_VIDEO_MAX_BYTES,
+  };
+}
+
+/**
+ * Safely deletes a Supabase Storage video object ONLY when:
+ *   1. provider === 'supabase'
+ *   2. videoPath passes the strict `videos/<segment>/<ts>-<hex>.(mp4|webm)` allowlist regex
+ *   3. No product row (excluding optional `excludeProductId`) still references `video_path`
+ * Fails closed on reference-check errors so shared or active media is never removed.
+ */
+export async function deleteStoredProductVideoIfUnreferenced(
+  client: SupabaseClient,
+  provider?: string | null,
+  videoPath?: string | null,
+  excludeProductId?: string | null
+): Promise<{ deleted: boolean; reason?: string }> {
+  if (String(provider || '') !== 'supabase') {
+    return { deleted: false, reason: 'non_supabase_provider' };
+  }
+  if (!isValidProductVideoPath(videoPath)) {
+    return { deleted: false, reason: 'invalid_video_path' };
+  }
+  const cleanPath = videoPath.trim();
+  try {
+    let refQuery = client
+      .from('products')
+      .select('id', { count: 'exact', head: true })
+      .eq('video_path', cleanPath);
+
+    if (excludeProductId) {
+      refQuery = refQuery.neq('id', String(excludeProductId));
+    }
+
+    const { count, error } = await refQuery;
+    if (error) {
+      return { deleted: false, reason: 'reference_check_failed' };
+    }
+    if ((count || 0) > 0) {
+      return { deleted: false, reason: 'still_referenced' };
+    }
+
+    const { error: removeErr } = await client.storage.from(PRODUCT_VIDEO_BUCKET).remove([cleanPath]);
+    if (removeErr) {
+      return { deleted: false, reason: 'storage_remove_failed' };
+    }
+    return { deleted: true };
+  } catch {
+    return { deleted: false, reason: 'unexpected_error' };
+  }
+}
+

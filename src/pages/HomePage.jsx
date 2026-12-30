@@ -19,6 +19,9 @@ import {
   BookOpen,
   Clock,
   Mail,
+  ArrowUpRight,
+  Calendar,
+  BadgeCheck,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
 import { useLanguage } from '../context/LanguageContext.jsx';
@@ -81,14 +84,14 @@ export default function HomePage() {
     [activeCategories]
   );
 
-  // Filter trending tabs so disabled categories never appear as filter tabs
+  // Filter trending category links so disabled categories never appear
   const trendingTabs = useMemo(() => {
     const base = [
       { value: 'all', label: t('tab.all') },
-      { value: 'phones', label: t('tab.phones') },
-      { value: 'laptops', label: t('tab.laptops') },
-      { value: 'sounds', label: t('tab.audio') },
-      { value: 'smart-watches', label: t('tab.watches') },
+      { value: 'phones', label: t('tab.phones'), to: '/category/phones' },
+      { value: 'laptops', label: t('tab.laptops'), to: '/category/laptops' },
+      { value: 'sounds', label: t('tab.audio'), to: '/category/sounds' },
+      { value: 'smart-watches', label: t('tab.watches'), to: '/category/smart-watches' },
     ];
     return base.filter((tab) => tab.value === 'all' || activeCategorySlugs.has(tab.value));
   }, [t, activeCategorySlugs]);
@@ -249,6 +252,7 @@ export default function HomePage() {
             }
             headingVariant="deal"
             headingIcon={Zap}
+            surfaceVariant="flash"
             seeAllLink="/shop?minDiscount=8"
             products={flashSaleProducts}
             onQuickView={setQuickViewProduct}
@@ -419,38 +423,95 @@ export default function HomePage() {
           </section>
         );
 
-      case 'brand_showcase':
+      case 'brand_showcase': {
         if (activeBrands.length === 0) return null;
+        const shouldScroll = activeBrands.length > 4;
         return (
-          <section key={sec.id} className="max-w-[1380px] mx-auto px-4 mt-12">
-            <div className="flex items-end justify-between mb-4 pb-3 border-b border-slate-200 dark:border-slate-800">
-              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-                {sec.customTitle || sec.customTitleBn ? heading : t('home.shopByBrand')}
-              </h2>
-              <Link to="/shop?view=brands" className="text-sm font-semibold text-[#0b63ce] dark:text-sky-400 flex items-center gap-1">
+          <section key={sec.id} className="max-w-[1380px] mx-auto px-4 mt-14">
+            <div className="relative flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6 pb-3.5 border-b border-slate-200 dark:border-slate-800">
+              <SectionHeading
+                title={sec.customTitle || sec.customTitleBn ? heading : t('home.shopByBrand')}
+                subtitle={
+                  isBn
+                    ? `${activeBrands.length}টি অনুমোদিত ব্র্যান্ডের আসল পণ্য ব্রাউজ করুন।`
+                    : `Browse genuine products from ${activeBrands.length} authorized brands.`
+                }
+                icon={BadgeCheck}
+                variant="brand"
+              />
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute left-0 -bottom-px h-[2px] w-44 sm:w-64 rounded-full bg-gradient-to-r ${getSectionUnderlineClass('brand')}`}
+              />
+              <Link
+                to="/shop?view=brands"
+                className="text-sm font-semibold text-[#0b63ce] dark:text-sky-400 hover:underline flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
                 {t('home.allBrands')} <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-7 gap-2.5">
-              {activeBrands.map((brand) => (
-                <Link
-                  key={brand.id}
-                  to={`/shop?brand=${encodeURIComponent(brand.name)}&page=1`}
-                  title={brand.name}
-                  className="group bg-white dark:bg-[#0e1625] border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-3.5 flex flex-col items-center justify-center text-center gap-1.5 hover:border-[#0b63ce] dark:hover:border-sky-500 hover:shadow-xs transition-all"
-                >
-                  <div className="h-8 w-full flex items-center justify-center transition-transform duration-200 group-hover:scale-105">
-                    <BrandLogo brandId={brand.id} name={brand.name} className="h-7 max-w-[116px] w-auto" />
+            {shouldScroll ? (
+              <div className="tv-marquee-viewport py-3" aria-label={isBn ? 'ব্র্যান্ড শোকেস' : 'Shop by brand showcase'}>
+                <div className="tv-marquee-track tv-marquee-track--brands">
+                  <div className="flex items-center gap-8 sm:gap-12 pr-8 sm:pr-12 shrink-0">
+                    {activeBrands.map((brand) => (
+                      <Link
+                        key={brand.id}
+                        to={`/shop?brand=${encodeURIComponent(brand.name)}&page=1`}
+                        title={brand.name}
+                        className="group flex flex-col items-center justify-center text-center gap-2 min-w-[104px] sm:min-w-[128px] py-2 px-1 shrink-0 transition-transform duration-200 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-xl"
+                      >
+                        <div className="h-9 sm:h-10 w-full flex items-center justify-center opacity-85 group-hover:opacity-100 transition-all duration-200 group-hover:scale-105">
+                          <BrandLogo brandId={brand.id} name={brand.name} className="h-7 sm:h-8 max-w-[124px] w-auto" />
+                        </div>
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 group-hover:text-[#0b63ce] dark:group-hover:text-sky-300 transition-colors whitespace-nowrap">
+                          {brand.name}
+                        </span>
+                      </Link>
+                    ))}
                   </div>
-                  <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 line-clamp-1">
-                    {brand.origin}
-                  </span>
-                </Link>
-              ))}
-            </div>
+                  <div className="tv-marquee-clone flex items-center gap-8 sm:gap-12 pr-8 sm:pr-12 shrink-0" aria-hidden="true">
+                    {activeBrands.map((brand) => (
+                      <Link
+                        key={`${brand.id}-loop`}
+                        to={`/shop?brand=${encodeURIComponent(brand.name)}&page=1`}
+                        tabIndex={-1}
+                        className="group flex flex-col items-center justify-center text-center gap-2 min-w-[104px] sm:min-w-[128px] py-2 px-1 shrink-0 transition-transform duration-200 hover:-translate-y-0.5 rounded-xl"
+                      >
+                        <div className="h-9 sm:h-10 w-full flex items-center justify-center opacity-85 group-hover:opacity-100 transition-all duration-200 group-hover:scale-105">
+                          <BrandLogo brandId={brand.id} name={brand.name} className="h-7 sm:h-8 max-w-[124px] w-auto" />
+                        </div>
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 group-hover:text-[#0b63ce] dark:group-hover:text-sky-300 transition-colors whitespace-nowrap">
+                          {brand.name}
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-center gap-8 sm:gap-12 py-3">
+                {activeBrands.map((brand) => (
+                  <Link
+                    key={brand.id}
+                    to={`/shop?brand=${encodeURIComponent(brand.name)}&page=1`}
+                    title={brand.name}
+                    className="group flex flex-col items-center justify-center text-center gap-2 min-w-[104px] sm:min-w-[128px] py-2 px-1 shrink-0 transition-transform duration-200 hover:-translate-y-0.5 rounded-xl"
+                  >
+                    <div className="h-9 sm:h-10 w-full flex items-center justify-center opacity-85 group-hover:opacity-100 transition-all duration-200 group-hover:scale-105">
+                      <BrandLogo brandId={brand.id} name={brand.name} className="h-7 sm:h-8 max-w-[124px] w-auto" />
+                    </div>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 group-hover:text-[#0b63ce] dark:group-hover:text-sky-300 transition-colors whitespace-nowrap">
+                      {brand.name}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
           </section>
         );
+      }
 
       case 'new_arrivals':
         if (newArrivals.length === 0) return null;
@@ -462,6 +523,7 @@ export default function HomePage() {
             subtitle={t('home.newArrivalsSub')}
             headingVariant="fresh"
             headingIcon={Sparkles}
+            surfaceVariant="soft"
             seeAllLink="/shop?sort=newest"
             products={newArrivals}
             onQuickView={setQuickViewProduct}
@@ -472,37 +534,24 @@ export default function HomePage() {
         return (
           <section
             key={sec.id}
-            className={`max-w-[1380px] mx-auto px-4 mt-12 grid grid-cols-1 ${
+            className={`max-w-[1380px] mx-auto px-4 mt-12 sm:mt-14 grid grid-cols-1 ${
               monitorsActive ? 'lg:grid-cols-3' : 'lg:grid-cols-1'
-            } gap-4`}
+            } gap-5 lg:gap-4`}
           >
             {monitorsActive && (
-              <div className="lg:col-span-2 relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 min-h-[240px] flex items-center bg-slate-900">
+              <Link
+                to="/category/monitors"
+                aria-label={isBn ? 'ডিসপ্লে ও ওয়ার্কস্টেশন' : 'Displays & Workstations'}
+                className="lg:col-span-2 group relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 min-h-[210px] sm:min-h-[250px] lg:min-h-0 lg:aspect-[5/2] lg:h-full flex items-center justify-center bg-gradient-to-br from-[#e63300] via-[#d92602] to-[#b81b00] shadow-sm hover:shadow-md transition-shadow duration-300"
+              >
                 <img
-                  src="/src/assets/images/promo_workspace_banner_1798018741393.jpg"
-                  alt="Minimalist desk setup"
+                  src="/assets/aistudio/download__3__495d3483.jpeg"
+                  alt={isBn ? 'ডিসপ্লে ও ওয়ার্কস্টেশন' : 'Displays & Workstations'}
                   loading="lazy"
                   referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover"
+                  className="w-full h-full object-contain lg:object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.02]"
                 />
-                <div className="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-950/60 to-transparent" />
-                <div className="relative z-10 p-7 sm:p-10 max-w-md">
-                  <p className="text-xs font-semibold text-sky-300 mb-2">
-                    {isBn ? 'ডিসপ্লে ও ওয়ার্কস্টেশন' : 'Displays & Workstations'}
-                  </p>
-                  <h3 className="text-2xl sm:text-3xl font-bold text-white leading-tight">
-                    {isBn
-                      ? 'ক্যালিব্রেটেড মনিটরে আপনার হোম অফিস আপগ্রেড করুন'
-                      : 'Upgrade your home office with calibrated monitors'}
-                  </h3>
-                  <Link
-                    to="/category/monitors"
-                    className="mt-5 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-white text-slate-900 hover:bg-slate-100 text-sm font-semibold transition-colors"
-                  >
-                    {isBn ? 'মনিটর দেখুন' : 'Shop Monitors'} <ArrowRight className="w-4 h-4" />
-                  </Link>
-                </div>
-              </div>
+              </Link>
             )}
 
             <div className="rounded-2xl border border-blue-200 dark:border-sky-500/30 bg-[#0b63ce] dark:bg-gradient-to-br dark:from-[#0b5cc4] dark:to-[#0f2952] text-white p-7 flex flex-col justify-between min-h-[240px]">
@@ -609,7 +658,40 @@ export default function HomePage() {
           />
         );
 
-      case 'tech_blogs':
+      case 'tech_blogs': {
+        const blogThemes = [
+          {
+            frame: 'from-sky-400 via-[#0e74e4] to-cyan-300',
+            glow: 'bg-sky-500/45',
+            dot: 'bg-cyan-300 shadow-[0_0_8px_rgba(103,232,249,0.9)]',
+            accentLine: 'from-cyan-400 via-sky-400 to-transparent',
+            cta: 'from-[#0b63ce] to-[#0ea5e9]',
+            shadow: 'hover:shadow-[0_24px_54px_-16px_rgba(14,116,224,0.52)]',
+            badgeText: 'text-cyan-200',
+            titleHover: 'group-hover:text-cyan-200',
+          },
+          {
+            frame: 'from-indigo-400 via-violet-500 to-sky-400',
+            glow: 'bg-indigo-500/45',
+            dot: 'bg-violet-300 shadow-[0_0_8px_rgba(196,181,253,0.9)]',
+            accentLine: 'from-violet-400 via-indigo-400 to-transparent',
+            cta: 'from-indigo-600 to-sky-500',
+            shadow: 'hover:shadow-[0_24px_54px_-16px_rgba(99,102,241,0.52)]',
+            badgeText: 'text-indigo-200',
+            titleHover: 'group-hover:text-indigo-200',
+          },
+          {
+            frame: 'from-emerald-400 via-cyan-400 to-blue-500',
+            glow: 'bg-teal-500/45',
+            dot: 'bg-emerald-300 shadow-[0_0_8px_rgba(110,231,183,0.9)]',
+            accentLine: 'from-emerald-400 via-cyan-400 to-transparent',
+            cta: 'from-teal-600 to-cyan-500',
+            shadow: 'hover:shadow-[0_24px_54px_-16px_rgba(8,145,178,0.52)]',
+            badgeText: 'text-emerald-200',
+            titleHover: 'group-hover:text-emerald-200',
+          },
+        ];
+
         return (
           <section key={sec.id} className="max-w-[1380px] mx-auto px-4 mt-14">
             <div className="relative flex items-end justify-between gap-3 mb-6 pb-3.5 border-b border-slate-200 dark:border-slate-800">
@@ -632,55 +714,124 @@ export default function HomePage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
-              {TECH_BLOGS.map((blog) => (
-                <article
-                  key={blog.id}
-                  className="group relative bg-white dark:bg-[#0e1625] border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_6px_24px_-16px_rgba(15,23,42,0.18)] dark:shadow-[0_10px_28px_-16px_rgba(2,6,23,0.75)] hover:border-sky-400/70 dark:hover:border-sky-500/60 hover:-translate-y-1 hover:shadow-[0_18px_36px_-18px_rgba(11,99,206,0.3)] transition-all duration-300"
-                >
-                  <div className="relative aspect-[16/10] bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <img
-                      src={blog.image}
-                      alt={blog.title}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-105"
+              {TECH_BLOGS.map((blog, idx) => {
+                const theme = blogThemes[idx % blogThemes.length];
+                const num = String(idx + 1).padStart(2, '0');
+                return (
+                  <Link
+                    key={blog.id}
+                    to={blog.relatedLink}
+                    className={`group relative rounded-[26px] p-[1.5px] bg-gradient-to-br from-slate-200/80 via-slate-300/60 to-slate-200/80 dark:from-slate-700/80 dark:via-slate-800 dark:to-slate-700/70 transition-all duration-500 ease-out hover:-translate-y-2 shadow-[0_14px_34px_-18px_rgba(15,23,42,0.35)] dark:shadow-[0_18px_40px_-18px_rgba(2,6,23,0.85)] ${theme.shadow} flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400`}
+                  >
+                    {/* Animated gradient border overlay on hover */}
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-0 rounded-[26px] bg-gradient-to-br ${theme.frame} opacity-0 group-hover:opacity-100 transition-opacity duration-500`}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-950/10 to-transparent" />
-                    <span className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-slate-950/70 backdrop-blur-xs text-[11px] font-semibold tracking-wide text-sky-200 border border-white/15">
-                      {blog.category}
-                    </span>
-                    <span className="absolute bottom-3 right-3 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950/70 backdrop-blur-xs text-[11px] font-medium text-white/95">
-                      <Clock className="w-3 h-3 text-sky-300" />
-                      {blog.readTime}
-                    </span>
-                  </div>
 
-                  <div className="p-5 sm:p-6 flex flex-col flex-1">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                      {blog.date}
-                    </p>
-                    <h3 className="text-base sm:text-[17px] font-bold text-slate-900 dark:text-slate-100 mt-2 leading-snug group-hover:text-[#0b63ce] dark:group-hover:text-sky-300 transition-colors">
-                      {blog.title}
-                    </h3>
-                    <p className="text-sm text-slate-600 dark:text-slate-300/90 mt-2.5 leading-relaxed line-clamp-3">
-                      {blog.excerpt}
-                    </p>
-                    <div className="mt-auto pt-4">
-                      <div className="h-px bg-gradient-to-r from-slate-200 via-slate-100 to-transparent dark:from-slate-800 dark:via-slate-800/60 dark:to-transparent mb-3.5" />
-                      <Link
-                        to={blog.relatedLink}
-                        className="text-sm font-semibold text-[#0b63ce] dark:text-sky-400 hover:text-[#084ca0] dark:hover:text-sky-300 inline-flex items-center gap-1.5"
-                      >
-                        <span>{t('home.exploreGear')}</span>
-                        <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-1" />
-                      </Link>
-                    </div>
-                  </div>
-                </article>
-              ))}
+                    <article className="relative z-10 flex flex-col justify-between w-full h-full min-h-[400px] sm:min-h-[430px] rounded-[24.5px] overflow-hidden bg-slate-950 p-4 sm:p-5">
+                      {/* Full-bleed background photo with cinematic zoom */}
+                      <img
+                        src={blog.image}
+                        alt={blog.title}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 w-full h-full object-cover object-center transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-110"
+                      />
+
+                      {/* Multi-layer cinematic dark scrim */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/65 to-slate-950/30 transition-opacity duration-500 group-hover:from-slate-950/95"
+                      />
+
+                      {/* Subtle ambient accent glow orb */}
+                      <div
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full ${theme.glow} blur-3xl opacity-35 group-hover:opacity-80 group-hover:scale-125 transition-all duration-700`}
+                      />
+
+                      {/* Diagonal light sheen sweep on hover */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/15 to-transparent skew-x-[-20deg] translate-x-0 group-hover:translate-x-[360%] transition-transform duration-1000 ease-out"
+                      />
+
+                      {/* Top floating bar */}
+                      <div className="relative z-10 flex items-start justify-between gap-3">
+                        <span
+                          className={`inline-flex items-center gap-2 rounded-full border border-white/20 bg-slate-950/55 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em] backdrop-blur-md shadow-sm ${theme.badgeText}`}
+                        >
+                          <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${theme.dot}`} />
+                          {blog.category}
+                        </span>
+
+                        <div className="flex items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="font-mono text-xs font-bold tracking-[0.12em] text-white/55 group-hover:text-white/90 transition-colors"
+                          >
+                            {num}
+                          </span>
+                          <span className="w-9 h-9 rounded-full border border-white/20 bg-white/10 backdrop-blur-md text-white flex items-center justify-center transition-all duration-300 group-hover:bg-white group-hover:text-slate-950 group-hover:border-white group-hover:rotate-12 group-hover:scale-105 shadow-sm">
+                            <ArrowUpRight className="w-4 h-4" strokeWidth={2.25} />
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Bottom frosted glass editorial panel */}
+                      <div className="relative z-10 mt-auto pt-12">
+                        <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-slate-950/60 backdrop-blur-xl p-4 sm:p-5 transition-all duration-300 group-hover:bg-slate-950/72 group-hover:border-white/25 shadow-[0_12px_30px_-10px_rgba(0,0,0,0.65)]">
+                          {/* Accent hairline along panel top */}
+                          <span
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r ${theme.accentLine}`}
+                          />
+
+                          {/* Meta row */}
+                          <div className="flex items-center flex-wrap gap-x-3.5 gap-y-1 text-[11px] font-medium text-slate-300/90 font-tabular">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Calendar className="w-3 h-3 text-white/70" aria-hidden="true" />
+                              {blog.date}
+                            </span>
+                            <span aria-hidden="true" className="w-1 h-1 rounded-full bg-white/30" />
+                            <span className="inline-flex items-center gap-1.5">
+                              <Clock className="w-3 h-3 text-sky-300" aria-hidden="true" />
+                              {blog.readTime}
+                            </span>
+                          </div>
+
+                          <h3
+                            className={`font-display text-[17px] sm:text-[19px] font-extrabold text-white mt-2.5 leading-[1.28] tracking-[-0.015em] line-clamp-2 transition-colors duration-300 ${theme.titleHover}`}
+                          >
+                            {blog.title}
+                          </h3>
+
+                          <p className="text-[12.5px] sm:text-[13px] text-slate-200/85 mt-2 leading-relaxed line-clamp-2">
+                            {blog.excerpt}
+                          </p>
+
+                          <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r ${theme.cta} px-3.5 py-2 text-xs font-bold text-white shadow-md transition-all duration-300 group-hover:gap-2.5 group-hover:brightness-110`}
+                            >
+                              <span>{t('home.exploreGear')}</span>
+                              <ArrowRight className="w-3.5 h-3.5 transition-transform duration-300 group-hover:translate-x-0.5" />
+                            </span>
+                            <span className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-white/50 group-hover:text-white/80 transition-colors">
+                              {isBn ? 'গাইড' : 'READ'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  </Link>
+                );
+              })}
             </div>
           </section>
         );
+      }
 
       case 'service_benefits': {
         const benefitThemes = [

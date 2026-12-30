@@ -301,7 +301,7 @@ export const visibilityService = {
   },
 
   isProductActive(product) {
-    return Boolean(product) && product.isActive !== false;
+    return Boolean(product) && product.isActive !== false && product.productStatus !== 'Archived';
   },
 
   isCategoryActive(categorySlug, categories = []) {
@@ -338,7 +338,8 @@ export const visibilityService = {
 
   getProductVisibilityReason(product, categories = [], brands = []) {
     const reasons = [];
-    if (!this.isProductActive(product)) reasons.push('product_disabled');
+    if (product?.productStatus === 'Archived') reasons.push('product_archived');
+    else if (!this.isProductActive(product)) reasons.push('product_disabled');
     if (!this.isCategoryActive(product.category, categories)) reasons.push('category_disabled');
     if (!this.isBrandActive(product.brand, brands)) reasons.push('brand_disabled');
     return {

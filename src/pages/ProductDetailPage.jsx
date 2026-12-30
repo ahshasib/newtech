@@ -11,6 +11,7 @@ import {
   Plus,
   Star,
   Store,
+  Film,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
 import { useLanguage } from '../context/LanguageContext.jsx';
@@ -163,6 +164,11 @@ export default function ProductDetailPage() {
     ? normalizedGallery
     : [{ type: product.image ? 'photo' : 'vector', src: product.image, label: 'Main View' }];
   const activeMedia = galleryItems[galleryIdx] || galleryItems[0];
+  const rawVideoUrl = String(product.videoUrl || '').trim();
+  const safeVideoUrl =
+    rawVideoUrl && (rawVideoUrl.startsWith('/') || /^https?:\/\//i.test(rawVideoUrl))
+      ? rawVideoUrl
+      : '';
 
   const handleBuyNow = () => {
     addToCart(product, { color: selectedColor, storage: selectedStorage, quantity, openDrawer: false });
@@ -229,6 +235,26 @@ export default function ProductDetailPage() {
               </button>
             ))}
           </div>
+
+          {safeVideoUrl && (
+            <div className="pt-2 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <Film className="w-3.5 h-3.5 text-[#0b63ce] dark:text-sky-400" />
+                <span>{isBn ? 'পণ্যের ভিডিও' : 'Product Video'}</span>
+              </div>
+              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-950 aspect-video">
+                <video
+                  key={safeVideoUrl}
+                  src={safeVideoUrl}
+                  poster={product.image || undefined}
+                  controls
+                  preload="metadata"
+                  playsInline
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Purchase Module */}

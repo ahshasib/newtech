@@ -95,12 +95,31 @@ function mapBrandRow(row) {
     displayOrder: Number(row.display_order ?? 0)
   };
 }
-function mapProductRow(row) {
+function mapProductRow(row, options = {}) {
+  const includeResellerPrice = options.includeResellerPrice === true;
   const price = Number(row.price || 0);
   const originalPrice = Number(row.original_price || price);
   const resellerPrice = Number(row.reseller_price || Math.round(price * 0.9));
   const discount = row.discount_percent !== void 0 ? Number(row.discount_percent) : originalPrice > price ? Math.round((originalPrice - price) / originalPrice * 100) : 0;
-  return {
+  const rawImages = Array.isArray(row.product_images) ? [...row.product_images].sort((a, b) => {
+    const primaryDiff = Number(Boolean(b?.is_primary)) - Number(Boolean(a?.is_primary));
+    if (primaryDiff !== 0) return primaryDiff;
+    return Number(a?.display_order ?? 0) - Number(b?.display_order ?? 0);
+  }) : [];
+  const gallery = rawImages.filter((img) => img && typeof img.image_url === "string" && img.image_url.trim() !== "").map((img, idx) => ({
+    id: img.id || `img-${idx}`,
+    type: "photo",
+    src: img.image_url,
+    url: img.image_url,
+    label: img.alt_text || (idx === 0 ? "Main View" : `View ${idx + 1}`),
+    altText: img.alt_text || row.name || "Product image",
+    isPrimary: Boolean(img.is_primary ?? idx === 0),
+    displayOrder: Number(img.display_order ?? idx),
+    provider: img.provider || "supabase",
+    publicId: img.public_id || ""
+  }));
+  const primaryImage = row.image_url || gallery.find((g) => g.isPrimary)?.src || gallery[0]?.src || "";
+  const mapped = {
     id: row.id,
     slug: row.slug,
     sku: row.sku,
@@ -111,14 +130,14 @@ function mapProductRow(row) {
     description: row.description || "",
     price,
     originalPrice,
-    resellerPrice,
     discount,
     stock: Number(row.stock_quantity ?? row.stock ?? 0),
     rating: Number(row.rating ?? 4.8),
     reviewCount: Number(row.review_count ?? 0),
     badge: row.badge || "",
     visualType: row.visual_type || "phone",
-    image: row.image_url || "",
+    image: primaryImage,
+    ...gallery.length > 0 ? { gallery } : {},
     colors: Array.isArray(row.colors) ? row.colors : ["Black"],
     storage: Array.isArray(row.storage_options) ? row.storage_options : ["Standard"],
     specifications: row.specifications && typeof row.specifications === "object" ? row.specifications : {},
@@ -133,21 +152,32 @@ function mapProductRow(row) {
     productStatus: row.product_status || "Active",
     updatedAt: row.updated_at || row.created_at || null
   };
+  if (includeResellerPrice) {
+    mapped.resellerPrice = resellerPrice;
+  }
+  return mapped;
 }
-function mapOrderRow(row) {
-  const items = Array.isArray(row.order_items) ? row.order_items.map((item) => ({
-    id: item.id,
-    productId: item.product_id,
-    variantId: item.variant_id || null,
-    name: item.product_name_snapshot,
-    sku: item.product_sku_snapshot,
-    variant: item.variant_snapshot || "Standard",
-    quantity: Number(item.quantity || 1),
-    returnedQuantity: Number(item.returned_quantity || 0),
-    unitPrice: Number(item.unit_price_snapshot || 0),
-    resellerPrice: Number(item.reseller_price_snapshot || 0),
-    lineTotal: Number(item.line_total || 0)
-  })) : [];
+function mapOrderRow(row, options = {}) {
+  const isResellerOrder = (row.order_type || "customer") === "reseller";
+  const showResellerFinancials = options.includeResellerFinancials === true && isResellerOrder;
+  const items = Array.isArray(row.order_items) ? row.order_items.map((item) => {
+    const mappedItem = {
+      id: item.id,
+      productId: item.product_id,
+      variantId: item.variant_id || null,
+      name: item.product_name_snapshot,
+      sku: item.product_sku_snapshot,
+      variant: item.variant_snapshot || "Standard",
+      quantity: Number(item.quantity || 1),
+      returnedQuantity: Number(item.returned_quantity || 0),
+      unitPrice: Number(item.unit_price_snapshot || 0),
+      lineTotal: Number(item.line_total || 0)
+    };
+    if (showResellerFinancials) {
+      mappedItem.resellerPrice = Number(item.reseller_price_snapshot || 0);
+    }
+    return mappedItem;
+  }) : [];
   const trackingHistory = Array.isArray(row.order_tracking_events) ? [...row.order_tracking_events].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()).map((ev) => ({
     id: ev.id,
     status: ev.status,
@@ -155,7 +185,7 @@ function mapOrderRow(row) {
     actor: ev.actor || "System",
     note: ev.note || ""
   })) : [];
-  return {
+  const mapped = {
     id: row.order_number || row.id,
     dbId: row.id,
     type: row.order_type || "customer",
@@ -180,14 +210,17 @@ function mapOrderRow(row) {
     discount: Number(row.discount_amount || 0),
     deliveryFee: Number(row.delivery_fee || 0),
     total: Number(row.total_amount || 0),
-    resellerCostTotal: Number(row.reseller_cost_total || 0),
-    sellingPriceTotal: row.order_type === "reseller" ? Number(row.subtotal || 0) : 0,
-    estimatedProfit: Number(row.reseller_profit_total || 0),
     internalNotes: Array.isArray(row.internal_notes) ? row.internal_notes : [],
     inventoryRestoredAt: row.inventory_restored_at || null,
     items,
     trackingHistory
   };
+  if (showResellerFinancials) {
+    mapped.resellerCostTotal = Number(row.reseller_cost_total || 0);
+    mapped.sellingPriceTotal = Number(row.subtotal || 0);
+    mapped.estimatedProfit = Number(row.reseller_profit_total || 0);
+  }
+  return mapped;
 }
 function mapWalletTransactionRow(row) {
   return {
@@ -270,6 +303,57 @@ function mapInventoryTransactionRow(row) {
 
 // server/routes/public.ts
 var publicRouter = Router();
+function sanitizePublicSettings(settingsMap) {
+  const out = { ...settingsMap };
+  if (out.branding && typeof out.branding === "object" && !Array.isArray(out.branding)) {
+    const b = out.branding;
+    const logoUrl = typeof b.logoUrl === "string" && !/^data:/i.test(b.logoUrl) ? b.logoUrl : "";
+    const storeName = typeof b.storeName === "string" && b.storeName.trim() ? b.storeName.trim() : "TechVault";
+    out.branding = {
+      storeName,
+      logoUrl,
+      logoAlt: storeName
+    };
+  }
+  if (out.store_profile && typeof out.store_profile === "object" && !Array.isArray(out.store_profile)) {
+    const { storeName: _ignoredStoreName, ...profileWithoutStoreName } = out.store_profile;
+    out.store_profile = profileWithoutStoreName;
+  }
+  if (Array.isArray(out.hero_slides)) {
+    out.hero_slides = out.hero_slides.filter((s) => s && typeof s === "object" && s.isActive !== false && typeof s.image === "string" && s.image && !/^data:/i.test(s.image)).sort((a, b) => Number(a.displayOrder ?? 0) - Number(b.displayOrder ?? 0)).map((s) => ({
+      id: s.id,
+      title: s.title || "",
+      subtitle: s.subtitle || "",
+      description: s.description || "",
+      ctaLabel: s.ctaLabel || "",
+      ctaLink: typeof s.ctaLink === "string" ? s.ctaLink : "/shop",
+      image: s.image,
+      backdrop: s.backdrop || "bg-slate-900",
+      theme: s.theme === "light" ? "light" : "dark",
+      isActive: true,
+      displayOrder: Number(s.displayOrder ?? 0)
+    }));
+  }
+  if (Array.isArray(out.store_policies)) {
+    out.store_policies = out.store_policies.filter((p) => p && typeof p === "object" && p.isActive !== false && typeof p.title === "string").sort((a, b) => Number(a.displayOrder ?? 0) - Number(b.displayOrder ?? 0)).map((p) => ({
+      id: p.id,
+      title: p.title,
+      content: p.content || "",
+      isActive: true,
+      displayOrder: Number(p.displayOrder ?? 0)
+    }));
+  }
+  if (Array.isArray(out.store_faqs)) {
+    out.store_faqs = out.store_faqs.filter((f) => f && typeof f === "object" && f.isActive !== false && typeof f.question === "string").sort((a, b) => Number(a.displayOrder ?? 0) - Number(b.displayOrder ?? 0)).map((f) => ({
+      id: f.id,
+      question: f.question,
+      answer: f.answer || "",
+      isActive: true,
+      displayOrder: Number(f.displayOrder ?? 0)
+    }));
+  }
+  return out;
+}
 publicRouter.get("/health", async (_req, res) => {
   if (!hasSupabaseConfig()) {
     return res.json({
@@ -311,13 +395,17 @@ publicRouter.get("/catalog", async (_req, res) => {
   if (!supabase) {
     return res.status(503).json({ ok: false, schemaReady: false, error: "Supabase not configured." });
   }
-  const [catRes, brandRes, prodRes, bannerRes, settingsRes] = await Promise.all([
+  const [catRes, brandRes, prodResWithImages, bannerRes, settingsRes] = await Promise.all([
     supabase.from("categories").select("*").eq("is_active", true).order("display_order", { ascending: true }),
     supabase.from("brands").select("*").eq("is_active", true).order("display_order", { ascending: true }),
-    supabase.from("products").select("*").eq("is_active", true).eq("product_status", "Active"),
+    supabase.from("products").select("*, product_images(*)").eq("is_active", true).eq("product_status", "Active"),
     supabase.from("banners").select("*").eq("is_active", true).order("display_order", { ascending: true }),
     supabase.from("site_settings").select("key, value").eq("is_public", true)
   ]);
+  let prodRes = prodResWithImages;
+  if (prodRes.error && (prodRes.error.code === "42501" || isSchemaMissingError(prodRes.error))) {
+    prodRes = await supabase.from("products").select("*").eq("is_active", true).eq("product_status", "Active");
+  }
   const firstErr = catRes.error || brandRes.error || prodRes.error;
   if (firstErr) {
     if (isSchemaMissingError(firstErr)) {
@@ -333,13 +421,14 @@ publicRouter.get("/catalog", async (_req, res) => {
   const activeCatSet = new Set(categories.map((c) => c.slug));
   const brands = (brandRes.data || []).map(mapBrandRow);
   const activeBrandSet = new Set(brands.map((b) => b.name.toLowerCase()));
-  const products = (prodRes.data || []).map(mapProductRow).filter(
+  const products = (prodRes.data || []).map((row) => mapProductRow(row, { includeResellerPrice: false })).filter(
     (p) => p.isActive && activeCatSet.has(p.category) && activeBrandSet.has(p.brand.toLowerCase())
   );
-  const settingsMap = {};
+  const rawSettingsMap = {};
   for (const row of settingsRes.data || []) {
-    settingsMap[row.key] = row.value;
+    rawSettingsMap[row.key] = row.value;
   }
+  const settingsMap = sanitizePublicSettings(rawSettingsMap);
   return res.json({
     ok: true,
     schemaReady: true,
@@ -348,6 +437,31 @@ publicRouter.get("/catalog", async (_req, res) => {
     products,
     banners: bannerRes.data || [],
     settings: settingsMap
+  });
+});
+publicRouter.get("/content", async (_req, res) => {
+  const supabase = createAnonClient();
+  if (!supabase) return res.status(503).json({ ok: false, error: "Supabase not configured." });
+  const { data, error } = await supabase.from("site_settings").select("key, value").eq("is_public", true).in("key", ["branding", "hero_slides", "store_policies", "store_faqs", "store_profile"]);
+  if (error) {
+    return res.status(isSchemaMissingError(error) ? 503 : 500).json({
+      ok: false,
+      schemaReady: !isSchemaMissingError(error),
+      error: isSchemaMissingError(error) ? "Database schema not migrated yet." : "Failed to load website content."
+    });
+  }
+  const rawMap = {};
+  for (const row of data || []) {
+    rawMap[row.key] = row.value;
+  }
+  const settings = sanitizePublicSettings(rawMap);
+  return res.json({
+    ok: true,
+    branding: settings.branding || { storeName: "TechVault", logoUrl: "", logoAlt: "TechVault" },
+    heroSlides: Array.isArray(settings.hero_slides) ? settings.hero_slides : null,
+    policies: Array.isArray(settings.store_policies) ? settings.store_policies : [],
+    faqs: Array.isArray(settings.store_faqs) ? settings.store_faqs : [],
+    storeProfile: settings.store_profile && typeof settings.store_profile === "object" ? settings.store_profile : {}
   });
 });
 publicRouter.get("/categories", async (_req, res) => {
@@ -400,7 +514,10 @@ publicRouter.get("/products", async (req, res) => {
       error: isSchemaMissingError(error) ? "Database schema not migrated yet." : "Failed to load products."
     });
   }
-  return res.json({ ok: true, products: (data || []).map(mapProductRow) });
+  return res.json({
+    ok: true,
+    products: (data || []).map((row) => mapProductRow(row, { includeResellerPrice: false }))
+  });
 });
 publicRouter.get("/products/:slug", async (req, res) => {
   const supabase = createAnonClient();
@@ -409,7 +526,12 @@ publicRouter.get("/products/:slug", async (req, res) => {
   if (!slug || slug.length > 180) {
     return res.status(400).json({ ok: false, error: "Invalid product slug." });
   }
-  const { data, error } = await supabase.from("products").select("*").eq("slug", slug).eq("is_active", true).maybeSingle();
+  let { data, error } = await supabase.from("products").select("*, product_images(*)").eq("slug", slug).eq("is_active", true).maybeSingle();
+  if (error && (error.code === "42501" || isSchemaMissingError(error))) {
+    const fallback = await supabase.from("products").select("*").eq("slug", slug).eq("is_active", true).maybeSingle();
+    data = fallback.data;
+    error = fallback.error;
+  }
   if (error) {
     return res.status(isSchemaMissingError(error) ? 503 : 500).json({
       ok: false,
@@ -421,13 +543,12 @@ publicRouter.get("/products/:slug", async (req, res) => {
   const { data: reviews } = await supabase.from("reviews").select("id, customer_name, rating, title, comment, created_at").eq("product_id", data.id).eq("review_status", "Approved").order("created_at", { ascending: false }).limit(50);
   return res.json({
     ok: true,
-    product: mapProductRow(data),
+    product: mapProductRow(data, { includeResellerPrice: false }),
     reviews: reviews || []
   });
 });
 
 // server/routes/orders.ts
-import crypto from "node:crypto";
 import { Router as Router2 } from "express";
 
 // server/auth.ts
@@ -729,6 +850,39 @@ var productUpsertSchema = z.object({
   onlineExclusive: z.boolean().optional(),
   preOrder: z.boolean().optional()
 });
+var safeMediaUrlSchema = z.string().trim().max(1e3).refine(
+  (val) => val === "" || val.startsWith("/") || /^https?:\/\//i.test(val),
+  { message: "Image URL must be an http(s) URL or a relative path." }
+);
+var productPatchSchema = z.object({
+  name: z.string().trim().min(2).max(180).optional(),
+  slug: z.string().trim().min(2).max(180).optional(),
+  sku: z.string().trim().min(2).max(80).optional(),
+  brand: z.string().trim().min(1).max(80).optional(),
+  category: z.string().trim().min(1).max(80).optional(),
+  subcategory: z.string().trim().max(100).optional(),
+  description: z.string().trim().max(4e3).optional(),
+  price: z.coerce.number().finite().min(0).max(5e7).optional(),
+  originalPrice: z.coerce.number().finite().min(0).max(5e7).optional(),
+  resellerPrice: z.coerce.number().finite().min(0).max(5e7).optional(),
+  stock: z.coerce.number().int().min(0).max(1e5).optional(),
+  stockReason: z.string().trim().max(300).optional(),
+  badge: z.string().trim().max(60).optional(),
+  visualType: z.string().trim().max(40).optional(),
+  image: safeMediaUrlSchema.optional(),
+  colors: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  storage: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  specifications: z.record(z.string(), z.string()).optional(),
+  isActive: z.boolean().optional(),
+  productStatus: z.enum(["Active", "Out of Stock", "Draft", "Archived"]).optional(),
+  featured: z.boolean().optional(),
+  trending: z.boolean().optional(),
+  newArrival: z.boolean().optional(),
+  bestSelling: z.boolean().optional(),
+  flashSale: z.boolean().optional(),
+  onlineExclusive: z.boolean().optional(),
+  preOrder: z.boolean().optional()
+});
 var categoryPatchSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   description: z.string().trim().max(600).optional(),
@@ -796,6 +950,137 @@ var bannerUpsertSchema = z.object({
   isActive: z.boolean().optional().default(true),
   displayOrder: z.coerce.number().int().min(0).max(999).optional().default(0)
 });
+var homepageSectionsSettingSchema = z.array(
+  z.object({
+    id: z.string().trim().min(2).max(80).regex(/^[a-z0-9_]+$/i, "Invalid section id"),
+    isActive: z.boolean(),
+    displayOrder: z.coerce.number().int().min(1).max(100),
+    customTitle: z.string().trim().max(120).optional().default(""),
+    customTitleBn: z.string().trim().max(160).optional().default("")
+  })
+).min(1).max(50);
+var persistedMediaUrlSchema = z.string().trim().max(1e3).refine(
+  (val) => {
+    if (val === "") return true;
+    if (/^data:/i.test(val)) return false;
+    if (/^javascript:/i.test(val)) return false;
+    return val.startsWith("/") || /^https?:\/\//i.test(val);
+  },
+  { message: "Image must be a permanent http(s) URL or storage path (base64 data URLs are not allowed)." }
+);
+var safeLinkUrlSchema = z.string().trim().max(400).refine(
+  (val) => {
+    if (val === "") return true;
+    if (/^(javascript|data|vbscript):/i.test(val)) return false;
+    return val.startsWith("/") || val.startsWith("#") || /^https?:\/\//i.test(val);
+  },
+  { message: "URL must be a relative path (/...) or an http(s) URL." }
+);
+var mediaProviderSchema = z.enum(["supabase", "cloudinary", "external", ""]).optional().default("");
+var brandingSettingSchema = z.object({
+  storeName: z.string().trim().min(1).max(120).optional().default("TechVault"),
+  logoUrl: persistedMediaUrlSchema.optional().default(""),
+  logoAlt: z.string().trim().max(120).optional().default("TechVault"),
+  logoProvider: mediaProviderSchema,
+  logoPublicId: z.string().trim().max(400).optional().default("")
+});
+var heroSlideItemSchema = z.object({
+  id: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9._-]+$/, "Invalid slide id"),
+  title: z.string().trim().min(1, "Heading is required").max(160),
+  subtitle: z.string().trim().max(240).optional().default(""),
+  description: z.string().trim().max(600).optional().default(""),
+  ctaLabel: z.string().trim().max(80).optional().default(""),
+  ctaLink: safeLinkUrlSchema.optional().default("/shop"),
+  image: persistedMediaUrlSchema.refine((val) => val.length > 0, {
+    message: "Hero slide image is required."
+  }),
+  provider: mediaProviderSchema,
+  publicId: z.string().trim().max(400).optional().default(""),
+  backdrop: z.string().trim().max(160).optional().default("bg-slate-900"),
+  theme: z.enum(["light", "dark"]).optional().default("dark"),
+  isActive: z.boolean().optional().default(true),
+  displayOrder: z.coerce.number().int().min(0).max(999).optional().default(0)
+});
+var heroSlideCreateSchema = heroSlideItemSchema.omit({ id: true }).extend({
+  id: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9._-]+$/, "Invalid slide id").optional()
+});
+var heroSlidePatchSchema = z.object({
+  title: z.string().trim().min(1).max(160).optional(),
+  subtitle: z.string().trim().max(240).optional(),
+  description: z.string().trim().max(600).optional(),
+  ctaLabel: z.string().trim().max(80).optional(),
+  ctaLink: safeLinkUrlSchema.optional(),
+  image: persistedMediaUrlSchema.refine((val) => val.length > 0, {
+    message: "Hero slide image cannot be empty."
+  }).optional(),
+  provider: mediaProviderSchema.optional(),
+  publicId: z.string().trim().max(400).optional(),
+  backdrop: z.string().trim().max(160).optional(),
+  theme: z.enum(["light", "dark"]).optional(),
+  isActive: z.boolean().optional(),
+  displayOrder: z.coerce.number().int().min(0).max(999).optional()
+});
+var heroSlidesSettingSchema = z.array(heroSlideItemSchema).max(30);
+var storePolicyItemSchema = z.object({
+  id: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9._-]+$/, "Invalid policy id"),
+  title: z.string().trim().min(1, "Policy title is required").max(160),
+  content: z.string().trim().min(1, "Policy content is required").max(1e4),
+  isActive: z.boolean().optional().default(true),
+  displayOrder: z.coerce.number().int().min(0).max(999).optional().default(0)
+});
+var storePolicyCreateSchema = storePolicyItemSchema.omit({ id: true }).extend({
+  id: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9._-]+$/, "Invalid policy id").optional()
+});
+var storePolicyPatchSchema = z.object({
+  title: z.string().trim().min(1).max(160).optional(),
+  content: z.string().trim().min(1).max(1e4).optional(),
+  isActive: z.boolean().optional(),
+  displayOrder: z.coerce.number().int().min(0).max(999).optional()
+});
+var storePoliciesSettingSchema = z.array(storePolicyItemSchema).max(50);
+var storeFaqItemSchema = z.object({
+  id: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9._-]+$/, "Invalid FAQ id"),
+  question: z.string().trim().min(1, "Question is required").max(300),
+  answer: z.string().trim().min(1, "Answer is required").max(5e3),
+  isActive: z.boolean().optional().default(true),
+  displayOrder: z.coerce.number().int().min(0).max(999).optional().default(0)
+});
+var storeFaqCreateSchema = storeFaqItemSchema.omit({ id: true }).extend({
+  id: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9._-]+$/, "Invalid FAQ id").optional()
+});
+var storeFaqPatchSchema = z.object({
+  question: z.string().trim().min(1).max(300).optional(),
+  answer: z.string().trim().min(1).max(5e3).optional(),
+  isActive: z.boolean().optional(),
+  displayOrder: z.coerce.number().int().min(0).max(999).optional()
+});
+var storeFaqsSettingSchema = z.array(storeFaqItemSchema).max(100);
+var contentReorderSchema = z.object({
+  orderedIds: z.array(z.string().trim().min(1).max(100)).min(1).max(100)
+});
+var storeProfileSettingSchema = z.object({
+  tagline: z.string().trim().max(240).optional(),
+  hotline: z.string().trim().max(80).optional(),
+  supportEmail: z.string().trim().email("Invalid email address").max(160).optional().or(z.literal("")),
+  address: z.string().trim().max(400).optional(),
+  whatsappNumber: z.string().trim().max(60).optional(),
+  whatsappDefaultMessage: z.string().trim().max(400).optional(),
+  announcement: z.string().trim().max(300).optional(),
+  promoBannerText: z.string().trim().max(300).optional(),
+  maintenanceMode: z.boolean().optional(),
+  maintenanceTitle: z.string().trim().max(160).optional(),
+  maintenanceMessage: z.string().trim().max(1e3).optional()
+});
+var notificationsConfigSettingSchema = z.object({
+  orderPlacedEmail: z.boolean(),
+  lowStockAlert: z.boolean(),
+  resellerApplicationAlert: z.boolean(),
+  dailyDigest: z.boolean()
+});
+var changeUserRoleSchema = z.object({
+  role: z.enum(["customer", "reseller", "admin"]),
+  note: z.string().trim().max(300).optional().default("")
+});
 function formatZodError(error) {
   return error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).slice(0, 3).join("; ");
 }
@@ -858,19 +1143,143 @@ async function resolveDeliveryZoneId(client, requestedZoneId, deliveryMethod) {
 // server/routes/orders.ts
 var ordersRouter = Router2();
 var orderLimiter = createRateLimiter({ windowMs: 6e4, max: 15, name: "orders" });
-ordersRouter.post("/orders", orderLimiter, optionalAuth, async (req, res) => {
+var IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]+$/;
+function extractValidIdempotencyKey(bodyKey, headerValue) {
+  const fromBody = String(bodyKey || "").trim();
+  if (fromBody.length >= 8 && fromBody.length <= 128 && IDEMPOTENCY_KEY_RE.test(fromBody)) {
+    return fromBody;
+  }
+  const fromHeader = String(headerValue || "").trim();
+  if (fromHeader.length >= 8 && fromHeader.length <= 128 && IDEMPOTENCY_KEY_RE.test(fromHeader)) {
+    return fromHeader;
+  }
+  return null;
+}
+function normalizeVariantLabel(raw) {
+  return String(raw || "").replace(/\u00b7/g, " / ").replace(/\s*\/\s*/g, " / ").replace(/\s+/g, " ").trim().toLowerCase();
+}
+function formatVariantLabel(color, storage) {
+  const parts = [String(color || "").trim(), String(storage || "").trim()].filter(Boolean);
+  return parts.join(" / ");
+}
+async function resolveOrderItemsWithVariants(client, items, options = {}) {
+  const productIds = [...new Set(items.map((i) => String(i.productId || "").trim()).filter(Boolean))];
+  if (productIds.length === 0) {
+    return { ok: false, status: 400, error: "Order must contain at least one valid product." };
+  }
+  const { data: variantRows, error: variantErr } = await client.from("product_variants").select("id, product_id, sku, color, storage, is_active").in("product_id", productIds).eq("is_active", true);
+  if (variantErr) {
+    if (isSchemaMissingError(variantErr)) {
+      return { ok: false, status: 503, error: "Product variant schema is not available." };
+    }
+    return { ok: false, status: 500, error: "Failed to validate selected product variants." };
+  }
+  const variantsByProduct = /* @__PURE__ */ new Map();
+  for (const row of variantRows || []) {
+    const pid = String(row.product_id || "");
+    const list = variantsByProduct.get(pid) || [];
+    list.push({
+      id: String(row.id),
+      product_id: pid,
+      sku: row.sku ? String(row.sku) : null,
+      color: String(row.color || "").trim(),
+      storage: String(row.storage || "").trim()
+    });
+    variantsByProduct.set(pid, list);
+  }
+  const resolved = [];
+  for (const item of items) {
+    const pid = String(item.productId || "").trim();
+    const rawVariantId = item.variantId ? String(item.variantId).trim() : "";
+    const rawLabel = String(item.variant || "").trim();
+    const activeVariants = variantsByProduct.get(pid) || [];
+    const baseEntry = {
+      product_id: pid,
+      quantity: item.quantity,
+      variant: rawLabel || "Standard",
+      ...options.includeSellingPrice && item.sellingPrice !== void 0 ? { selling_price: item.sellingPrice } : {}
+    };
+    if (activeVariants.length === 0) {
+      if (rawVariantId) {
+        return {
+          ok: false,
+          status: 400,
+          error: "Selected variant is not available for this product."
+        };
+      }
+      resolved.push(baseEntry);
+      continue;
+    }
+    if (rawVariantId) {
+      const matched2 = activeVariants.find((v) => v.id === rawVariantId);
+      if (!matched2) {
+        return {
+          ok: false,
+          status: 400,
+          error: "Selected variant does not match this product or is currently unavailable."
+        };
+      }
+      resolved.push({
+        ...baseEntry,
+        variant_id: matched2.id,
+        variant: formatVariantLabel(matched2.color, matched2.storage) || rawLabel || matched2.sku || "Variant"
+      });
+      continue;
+    }
+    const normalized = normalizeVariantLabel(rawLabel);
+    if (!normalized || normalized === "standard") {
+      return {
+        ok: false,
+        status: 400,
+        error: "Please select a valid variant option before placing your order."
+      };
+    }
+    const matches = activeVariants.filter((v) => {
+      const slashLabel = normalizeVariantLabel(formatVariantLabel(v.color, v.storage));
+      const spaceLabel = normalizeVariantLabel([v.color, v.storage].filter(Boolean).join(" "));
+      const skuLabel = normalizeVariantLabel(v.sku || "");
+      const colorOnly = v.color && !v.storage ? normalizeVariantLabel(v.color) : "";
+      const storageOnly = v.storage && !v.color ? normalizeVariantLabel(v.storage) : "";
+      return normalized === slashLabel || normalized === spaceLabel || skuLabel && normalized === skuLabel || colorOnly && normalized === colorOnly || storageOnly && normalized === storageOnly;
+    });
+    if (matches.length !== 1) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Selected variant "${rawLabel}" could not be uniquely matched for this product.`
+      };
+    }
+    const matched = matches[0];
+    resolved.push({
+      ...baseEntry,
+      variant_id: matched.id,
+      variant: formatVariantLabel(matched.color, matched.storage) || rawLabel
+    });
+  }
+  return { ok: true, items: resolved };
+}
+ordersRouter.post("/orders", orderLimiter, requireAuth, async (req, res) => {
   const parsed = createOrderSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
   }
-  const client = req.auth?.client || createAnonClient();
-  if (!client) {
-    return res.status(503).json({ ok: false, error: "Supabase not configured." });
+  const auth = req.auth;
+  const idempotencyKey = extractValidIdempotencyKey(
+    parsed.data.idempotencyKey,
+    req.headers["idempotency-key"]
+  );
+  if (!idempotencyKey) {
+    return res.status(400).json({
+      ok: false,
+      error: "A valid idempotencyKey (8-128 chars) or Idempotency-Key header is required."
+    });
   }
-  const headerIdem = String(req.headers["idempotency-key"] || "").trim();
-  const idempotencyKey = parsed.data.idempotencyKey || (headerIdem.length >= 8 && headerIdem.length <= 128 && /^[A-Za-z0-9._:-]+$/.test(headerIdem) ? headerIdem : `ord-${crypto.randomUUID()}`);
+  const resolvedItems = await resolveOrderItemsWithVariants(auth.client, parsed.data.items);
+  if (!resolvedItems.ok) {
+    return res.status(resolvedItems.status).json({ ok: false, error: resolvedItems.error });
+  }
   const deliveryZoneId = await resolveDeliveryZoneId(
-    client,
+    auth.client,
     parsed.data.deliveryZoneId,
     parsed.data.deliveryMethod
   );
@@ -882,27 +1291,27 @@ ordersRouter.post("/orders", orderLimiter, optionalAuth, async (req, res) => {
     idempotency_key: idempotencyKey,
     delivery_zone_id: deliveryZoneId,
     customer_name: parsed.data.customerName,
-    customer_email: parsed.data.email || req.auth?.email || "",
+    customer_email: parsed.data.email || auth.email || "",
     customer_phone: parsed.data.phone,
     shipping_address: parsed.data.address,
     delivery_method: parsed.data.deliveryMethod,
     payment_method: parsed.data.paymentMethod,
     coupon_code: parsed.data.couponCode || "",
-    items: parsed.data.items.map((item) => ({
-      product_id: item.productId,
-      ...item.variantId ? { variant_id: item.variantId } : {},
-      quantity: item.quantity,
-      variant: item.variant || "Standard"
-    }))
+    items: resolvedItems.items
   };
-  const { data, error } = await client.rpc("create_order_atomic", { p_payload: payload });
+  const { data, error } = await auth.client.rpc("create_order_atomic", { p_payload: payload });
   if (error) {
     if (isSchemaMissingError(error)) {
       return res.status(503).json({ ok: false, schemaReady: false, error: "Database schema not migrated yet." });
     }
     return res.status(400).json({ ok: false, error: error.message || "Order creation failed." });
   }
-  return res.status(201).json({ ok: true, order: data });
+  const isReplay = Boolean(data?.idempotent_replay);
+  return res.status(isReplay ? 200 : 201).json({
+    ok: true,
+    idempotentReplay: isReplay,
+    order: data
+  });
 });
 ordersRouter.get("/orders", requireAuth, async (req, res) => {
   const auth = req.auth;
@@ -917,7 +1326,13 @@ ordersRouter.get("/orders", requireAuth, async (req, res) => {
       error: isSchemaMissingError(error) ? "Database schema not migrated yet." : "Failed to fetch orders."
     });
   }
-  return res.json({ ok: true, orders: (data || []).map(mapOrderRow) });
+  const canSeeResellerFinancials = auth.role === "admin" || auth.role === "reseller" && (auth.resellerStatus === "Active" || auth.resellerStatus === "Verified");
+  return res.json({
+    ok: true,
+    orders: (data || []).map(
+      (row) => mapOrderRow(row, { includeResellerFinancials: canSeeResellerFinancials })
+    )
+  });
 });
 ordersRouter.get("/orders/:id", requireAuth, async (req, res) => {
   const auth = req.auth;
@@ -931,7 +1346,11 @@ ordersRouter.get("/orders/:id", requireAuth, async (req, res) => {
   if (!isOwner) {
     return res.status(403).json({ ok: false, error: "Forbidden." });
   }
-  return res.json({ ok: true, order: mapOrderRow(data) });
+  const canSeeResellerFinancials = auth.role === "admin" || auth.role === "reseller" && (auth.resellerStatus === "Active" || auth.resellerStatus === "Verified");
+  return res.json({
+    ok: true,
+    order: mapOrderRow(data, { includeResellerFinancials: canSeeResellerFinancials })
+  });
 });
 ordersRouter.post("/reviews", requireAuth, async (req, res) => {
   const parsed = reviewCreateSchema.safeParse(req.body);
@@ -990,7 +1409,7 @@ import { Router as Router3 } from "express";
 import { z as z2 } from "zod";
 
 // server/upload.ts
-import crypto2 from "node:crypto";
+import crypto from "node:crypto";
 var ALLOWED_MIMES = {
   "image/jpeg": "jpg",
   "image/png": "png",
@@ -1042,7 +1461,7 @@ async function uploadToCloudinary(buffer, mimeType, folder) {
   const timestamp = Math.floor(Date.now() / 1e3);
   const fullFolder = `techvault/${folder}`;
   const paramsToSign = `folder=${fullFolder}&timestamp=${timestamp}${serverEnv.cloudinaryApiSecret}`;
-  const signature = crypto2.createHash("sha1").update(paramsToSign).digest("hex");
+  const signature = crypto.createHash("sha1").update(paramsToSign).digest("hex");
   const form = new FormData();
   const b64 = `data:${mimeType};base64,${buffer.toString("base64")}`;
   form.append("file", b64);
@@ -1071,7 +1490,7 @@ async function uploadToCloudinary(buffer, mimeType, folder) {
 }
 async function uploadToSupabaseStorage(client, buffer, mimeType, folder) {
   const ext = ALLOWED_MIMES[mimeType] || "jpg";
-  const uniqueName = `${Date.now()}-${crypto2.randomBytes(8).toString("hex")}.${ext}`;
+  const uniqueName = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}.${ext}`;
   const storagePath = `${folder}/${uniqueName}`;
   const { error } = await client.storage.from(STORAGE_BUCKET).upload(storagePath, buffer, {
     contentType: mimeType,
@@ -1101,6 +1520,60 @@ async function handleAdminImageUpload(client, dataUrl, folder) {
   return uploadToSupabaseStorage(client, buffer, declaredMime, safeFolder);
 }
 var PROFILE_BUCKET = "profile-media";
+var PROFILE_SIGNED_URL_TTL_SECONDS = 3600;
+var PROFILE_MEDIA_PATH_RE = /^[0-9a-f-]{8,}\/(?:avatar|cover)\/[A-Za-z0-9._-]+$/i;
+function isValidProfileMediaPath(storagePath) {
+  if (!storagePath || typeof storagePath !== "string") return false;
+  const trimmed = storagePath.trim();
+  if (!trimmed || trimmed.includes("..") || trimmed.startsWith("/")) return false;
+  return PROFILE_MEDIA_PATH_RE.test(trimmed);
+}
+async function createProfileMediaSignedUrl(client, storagePath, expiresInSec = PROFILE_SIGNED_URL_TTL_SECONDS) {
+  if (!isValidProfileMediaPath(storagePath)) return "";
+  try {
+    const { data, error } = await client.storage.from(PROFILE_BUCKET).createSignedUrl(storagePath.trim(), expiresInSec);
+    if (error || !data?.signedUrl) return "";
+    return data.signedUrl;
+  } catch {
+    return "";
+  }
+}
+async function resolveProfileMediaUrls(client, row, expiresInSec = PROFILE_SIGNED_URL_TTL_SECONDS) {
+  const avatarPath = isValidProfileMediaPath(row?.avatar_path) ? String(row.avatar_path).trim() : "";
+  const coverPath = isValidProfileMediaPath(row?.cover_path) ? String(row.cover_path).trim() : "";
+  const legacyAvatarUrl = extractProfileMediaPathFromLegacyUrl(String(row?.avatar_url || ""));
+  const legacyCoverUrl = extractProfileMediaPathFromLegacyUrl(String(row?.cover_url || ""));
+  const effectiveAvatarPath = avatarPath || legacyAvatarUrl;
+  const effectiveCoverPath = coverPath || legacyCoverUrl;
+  const [signedAvatar, signedCover] = await Promise.all([
+    effectiveAvatarPath ? createProfileMediaSignedUrl(client, effectiveAvatarPath, expiresInSec) : Promise.resolve(""),
+    effectiveCoverPath ? createProfileMediaSignedUrl(client, effectiveCoverPath, expiresInSec) : Promise.resolve("")
+  ]);
+  const rawAvatarUrl = String(row?.avatar_url || "");
+  const rawCoverUrl = String(row?.cover_url || "");
+  const isLegacyPrivateAvatar = rawAvatarUrl.includes(`/storage/v1/object/public/${PROFILE_BUCKET}/`);
+  const isLegacyPrivateCover = rawCoverUrl.includes(`/storage/v1/object/public/${PROFILE_BUCKET}/`);
+  return {
+    avatarUrl: effectiveAvatarPath ? signedAvatar : isLegacyPrivateAvatar ? "" : rawAvatarUrl,
+    coverUrl: effectiveCoverPath ? signedCover : isLegacyPrivateCover ? "" : rawCoverUrl,
+    avatarPath: effectiveAvatarPath,
+    coverPath: effectiveCoverPath
+  };
+}
+function extractProfileMediaPathFromLegacyUrl(currentUrl) {
+  if (!currentUrl) return "";
+  for (const marker of [
+    `/storage/v1/object/public/${PROFILE_BUCKET}/`,
+    `/storage/v1/object/sign/${PROFILE_BUCKET}/`
+  ]) {
+    const idx = currentUrl.indexOf(marker);
+    if (idx !== -1) {
+      const candidate = decodeURIComponent(currentUrl.slice(idx + marker.length).split("?")[0]);
+      if (isValidProfileMediaPath(candidate)) return candidate;
+    }
+  }
+  return "";
+}
 async function handleProfileImageUpload(client, userId, kind, dataUrl) {
   if (!userId || !/^[0-9a-f-]{8,}$/i.test(userId)) {
     throw new Error("Invalid user identifier.");
@@ -1111,7 +1584,7 @@ async function handleProfileImageUpload(client, userId, kind, dataUrl) {
     return uploadToCloudinary(buffer, declaredMime, `profiles/${userId}/${safeKind}`);
   }
   const ext = ALLOWED_MIMES[declaredMime] || "jpg";
-  const uniqueName = `${Date.now()}-${crypto2.randomBytes(6).toString("hex")}.${ext}`;
+  const uniqueName = `${Date.now()}-${crypto.randomBytes(6).toString("hex")}.${ext}`;
   const storagePath = `${userId}/${safeKind}/${uniqueName}`;
   const { error } = await client.storage.from(PROFILE_BUCKET).upload(storagePath, buffer, {
     contentType: declaredMime,
@@ -1123,26 +1596,34 @@ async function handleProfileImageUpload(client, userId, kind, dataUrl) {
       error.message.includes("Bucket not found") ? 'Storage bucket "profile-media" not created yet. Run migration 007_profile_media_and_isolation.sql in Supabase SQL Editor.' : `Profile image upload failed: ${error.message}`
     );
   }
-  const { data: publicUrlData } = client.storage.from(PROFILE_BUCKET).getPublicUrl(storagePath);
+  const signedUrl = await createProfileMediaSignedUrl(client, storagePath, PROFILE_SIGNED_URL_TTL_SECONDS);
+  if (!signedUrl) {
+    await deleteProfileImageByPath(client, userId, storagePath);
+    throw new Error("Uploaded image could not be signed for private display.");
+  }
   return {
-    url: publicUrlData.publicUrl,
+    url: signedUrl,
     provider: "supabase",
     publicId: storagePath,
+    storagePath,
+    expiresIn: PROFILE_SIGNED_URL_TTL_SECONDS,
     mimeType: declaredMime,
     size: buffer.length
   };
 }
-async function deleteProfileImageFromUrl(client, userId, currentUrl) {
-  if (!currentUrl || !userId) return;
+async function deleteProfileImageByPath(client, userId, storagePath) {
+  if (!userId || !isValidProfileMediaPath(storagePath)) return;
+  if (!storagePath.startsWith(`${userId}/`)) return;
   try {
-    const marker = `/storage/v1/object/public/${PROFILE_BUCKET}/`;
-    const idx = currentUrl.indexOf(marker);
-    if (idx === -1) return;
-    const relPath = decodeURIComponent(currentUrl.slice(idx + marker.length).split("?")[0]);
-    if (!relPath.startsWith(`${userId}/`)) return;
-    await client.storage.from(PROFILE_BUCKET).remove([relPath]);
+    await client.storage.from(PROFILE_BUCKET).remove([storagePath.trim()]);
   } catch {
   }
+}
+async function deleteProfileImageFromUrl(client, userId, currentUrl) {
+  if (!currentUrl || !userId) return;
+  const relPath = extractProfileMediaPathFromLegacyUrl(currentUrl);
+  if (!relPath) return;
+  await deleteProfileImageByPath(client, userId, relPath);
 }
 async function deleteStoredImage(client, provider, publicId) {
   if (!publicId) return;
@@ -1151,7 +1632,7 @@ async function deleteStoredImage(client, provider, publicId) {
       await client.storage.from(STORAGE_BUCKET).remove([publicId]);
     } else if (provider === "cloudinary" && hasCloudinaryConfig()) {
       const timestamp = Math.floor(Date.now() / 1e3);
-      const signature = crypto2.createHash("sha1").update(`public_id=${publicId}&timestamp=${timestamp}${serverEnv.cloudinaryApiSecret}`).digest("hex");
+      const signature = crypto.createHash("sha1").update(`public_id=${publicId}&timestamp=${timestamp}${serverEnv.cloudinaryApiSecret}`).digest("hex");
       const form = new FormData();
       form.append("public_id", publicId);
       form.append("api_key", serverEnv.cloudinaryApiKey);
@@ -1169,6 +1650,14 @@ async function deleteStoredImage(client, provider, publicId) {
 // server/routes/profile.ts
 var profileRouter = Router3();
 profileRouter.use(requireAuth);
+var PROFILE_SELECT_WITH_PATHS = "id, email, full_name, phone, city, address, avatar_url, cover_url, avatar_path, cover_path, role, account_status, saved_addresses, created_at";
+var PROFILE_SELECT_LEGACY = "id, email, full_name, phone, city, address, avatar_url, cover_url, role, account_status, saved_addresses, created_at";
+function isMissingProfilePathColumnError(error) {
+  if (!error) return false;
+  if (error.code === "42703") return true;
+  const msg = String(error.message || "").toLowerCase();
+  return msg.includes("avatar_path") || msg.includes("cover_path");
+}
 var addressSchema = z2.object({
   id: z2.string().max(120).optional(),
   label: z2.string().trim().min(1).max(60),
@@ -1193,7 +1682,15 @@ var uploadMediaSchema = z2.object({
   kind: z2.enum(["avatar", "cover"]),
   dataUrl: z2.string().min(20)
 });
-function formatProfile(profileRow, resellerRow) {
+async function fetchOwnProfileRow(client, userId) {
+  let result = await client.from("profiles").select(PROFILE_SELECT_WITH_PATHS).eq("id", userId).maybeSingle();
+  if (result.error && isMissingProfilePathColumnError(result.error)) {
+    result = await client.from("profiles").select(PROFILE_SELECT_LEGACY).eq("id", userId).maybeSingle();
+  }
+  return result;
+}
+async function formatProfileWithMedia(client, profileRow, resellerRow) {
+  const media = await resolveProfileMediaUrls(client, profileRow);
   return {
     id: profileRow.id,
     email: profileRow.email,
@@ -1201,8 +1698,10 @@ function formatProfile(profileRow, resellerRow) {
     phone: profileRow.phone || "",
     city: profileRow.city || "Dhaka",
     address: profileRow.address || "",
-    avatarUrl: profileRow.avatar_url || "",
-    coverUrl: profileRow.cover_url || "",
+    avatarUrl: media.avatarUrl,
+    coverUrl: media.coverUrl,
+    avatarPath: media.avatarPath,
+    coverPath: media.coverPath,
     role: profileRow.role,
     status: profileRow.account_status || "",
     savedAddresses: Array.isArray(profileRow.saved_addresses) ? profileRow.saved_addresses : [],
@@ -1215,7 +1714,7 @@ function formatProfile(profileRow, resellerRow) {
 }
 profileRouter.get("/", async (req, res) => {
   const auth = req.auth;
-  const { data: profileRow, error } = await auth.client.from("profiles").select("id, email, full_name, phone, city, address, avatar_url, cover_url, role, account_status, saved_addresses, created_at").eq("id", auth.userId).maybeSingle();
+  const { data: profileRow, error } = await fetchOwnProfileRow(auth.client, auth.userId);
   if (error) {
     return res.status(isSchemaMissingError(error) ? 503 : 500).json({
       ok: false,
@@ -1230,7 +1729,8 @@ profileRouter.get("/", async (req, res) => {
     const { data } = await auth.client.from("reseller_profiles").select("id, business_name, payout_account, reseller_code, reseller_status").eq("user_id", auth.userId).maybeSingle();
     resellerRow = data || null;
   }
-  return res.json({ ok: true, profile: formatProfile(profileRow, resellerRow) });
+  const profile = await formatProfileWithMedia(auth.client, profileRow, resellerRow);
+  return res.json({ ok: true, profile });
 });
 profileRouter.patch("/", async (req, res) => {
   const parsed = updateOwnProfileSchema.safeParse(req.body);
@@ -1247,18 +1747,24 @@ profileRouter.patch("/", async (req, res) => {
   if (parsed.data.savedAddresses !== void 0) updates.saved_addresses = parsed.data.savedAddresses;
   let profileRow = null;
   if (Object.keys(updates).length > 0) {
-    const { data, error } = await auth.client.from("profiles").update(updates).eq("id", auth.userId).select("id, email, full_name, phone, city, address, avatar_url, cover_url, role, account_status, saved_addresses, created_at").single();
-    if (error) {
-      return res.status(isSchemaMissingError(error) ? 503 : 400).json({
+    let updateRes = await auth.client.from("profiles").update(updates).eq("id", auth.userId).select(PROFILE_SELECT_WITH_PATHS).single();
+    if (updateRes.error && isMissingProfilePathColumnError(updateRes.error)) {
+      updateRes = await auth.client.from("profiles").update(updates).eq("id", auth.userId).select(PROFILE_SELECT_LEGACY).single();
+    }
+    if (updateRes.error) {
+      return res.status(isSchemaMissingError(updateRes.error) ? 503 : 400).json({
         ok: false,
-        error: isSchemaMissingError(error) ? "Database schema not migrated yet." : error.message
+        error: isSchemaMissingError(updateRes.error) ? "Database schema not migrated yet." : updateRes.error.message
       });
     }
-    profileRow = data;
+    profileRow = updateRes.data;
   } else {
-    const { data, error } = await auth.client.from("profiles").select("id, email, full_name, phone, city, address, avatar_url, cover_url, role, account_status, saved_addresses, created_at").eq("id", auth.userId).single();
+    const { data, error } = await fetchOwnProfileRow(auth.client, auth.userId);
     if (error) return res.status(400).json({ ok: false, error: error.message });
     profileRow = data;
+  }
+  if (!profileRow) {
+    return res.status(404).json({ ok: false, error: "Profile not found." });
   }
   let resellerRow = null;
   if (auth.role === "reseller") {
@@ -1273,7 +1779,8 @@ profileRouter.patch("/", async (req, res) => {
       resellerRow = data || null;
     }
   }
-  return res.json({ ok: true, profile: formatProfile(profileRow, resellerRow) });
+  const profile = await formatProfileWithMedia(auth.client, profileRow, resellerRow);
+  return res.json({ ok: true, profile });
 });
 profileRouter.post("/media", async (req, res) => {
   const parsed = uploadMediaSchema.safeParse(req.body);
@@ -1282,26 +1789,60 @@ profileRouter.post("/media", async (req, res) => {
   }
   const auth = req.auth;
   const { kind, dataUrl } = parsed.data;
-  const column = kind === "cover" ? "cover_url" : "avatar_url";
+  const urlColumn = kind === "cover" ? "cover_url" : "avatar_url";
+  const pathColumn = kind === "cover" ? "cover_path" : "avatar_path";
   try {
-    const { data: existing } = await auth.client.from("profiles").select(column).eq("id", auth.userId).maybeSingle();
-    const prevUrl = String(existing?.[column] || "");
-    const uploaded = await handleProfileImageUpload(auth.client, auth.userId, kind, dataUrl);
-    const { error: updateErr } = await auth.client.from("profiles").update({ [column]: uploaded.url }).eq("id", auth.userId);
-    if (updateErr) {
-      await deleteProfileImageFromUrl(auth.client, auth.userId, uploaded.url);
-      return res.status(isSchemaMissingError(updateErr) ? 503 : 400).json({
-        ok: false,
-        error: updateErr.message.includes("cover_url") ? 'Column "cover_url" not created yet. Run migration 007_profile_media_and_isolation.sql in Supabase SQL Editor.' : updateErr.message
-      });
+    let existingRes = await auth.client.from("profiles").select(`${urlColumn}, ${pathColumn}`).eq("id", auth.userId).maybeSingle();
+    if (existingRes.error && isMissingProfilePathColumnError(existingRes.error)) {
+      existingRes = await auth.client.from("profiles").select(urlColumn).eq("id", auth.userId).maybeSingle();
     }
-    if (prevUrl && prevUrl !== uploaded.url) {
-      await deleteProfileImageFromUrl(auth.client, auth.userId, prevUrl);
+    const existingRow = existingRes.data || null;
+    const prevUrl = String(existingRow?.[urlColumn] || "");
+    const prevPath = String(existingRow?.[pathColumn] || "");
+    const uploaded = await handleProfileImageUpload(auth.client, auth.userId, kind, dataUrl);
+    if (uploaded.storagePath) {
+      const { error: updateErr } = await auth.client.from("profiles").update({ [pathColumn]: uploaded.storagePath, [urlColumn]: "" }).eq("id", auth.userId);
+      if (updateErr) {
+        await deleteProfileImageByPath(auth.client, auth.userId, uploaded.storagePath);
+        if (isMissingProfilePathColumnError(updateErr)) {
+          return res.status(503).json({
+            ok: false,
+            error: `Column "${pathColumn}" not created yet. Run migration 014_phase_a_core_fixes.sql in Supabase SQL Editor.`
+          });
+        }
+        return res.status(isSchemaMissingError(updateErr) ? 503 : 400).json({
+          ok: false,
+          error: updateErr.message.includes("cover_url") ? 'Column "cover_url" not created yet. Run migration 007_profile_media_and_isolation.sql in Supabase SQL Editor.' : updateErr.message
+        });
+      }
+      if (prevPath && prevPath !== uploaded.storagePath) {
+        await deleteProfileImageByPath(auth.client, auth.userId, prevPath);
+      } else if (prevUrl) {
+        await deleteProfileImageFromUrl(auth.client, auth.userId, prevUrl);
+      }
+    } else {
+      let updateRes = await auth.client.from("profiles").update({ [urlColumn]: uploaded.url, [pathColumn]: "" }).eq("id", auth.userId);
+      if (updateRes.error && isMissingProfilePathColumnError(updateRes.error)) {
+        updateRes = await auth.client.from("profiles").update({ [urlColumn]: uploaded.url }).eq("id", auth.userId);
+      }
+      if (updateRes.error) {
+        return res.status(isSchemaMissingError(updateRes.error) ? 503 : 400).json({
+          ok: false,
+          error: updateRes.error.message
+        });
+      }
+      if (prevPath) {
+        await deleteProfileImageByPath(auth.client, auth.userId, prevPath);
+      } else if (prevUrl && prevUrl !== uploaded.url) {
+        await deleteProfileImageFromUrl(auth.client, auth.userId, prevUrl);
+      }
     }
     return res.status(201).json({
       ok: true,
       kind,
       url: uploaded.url,
+      storagePath: uploaded.storagePath || "",
+      expiresIn: uploaded.expiresIn,
       provider: uploaded.provider,
       publicId: uploaded.publicId
     });
@@ -1318,17 +1859,29 @@ profileRouter.delete("/media/:kind", async (req, res) => {
     return res.status(400).json({ ok: false, error: "Media kind must be avatar or cover." });
   }
   const auth = req.auth;
-  const column = kind === "cover" ? "cover_url" : "avatar_url";
-  const { data: existing } = await auth.client.from("profiles").select(column).eq("id", auth.userId).maybeSingle();
-  const prevUrl = String(existing?.[column] || "");
-  const { error } = await auth.client.from("profiles").update({ [column]: "" }).eq("id", auth.userId);
-  if (error) {
-    return res.status(400).json({ ok: false, error: error.message });
+  const urlColumn = kind === "cover" ? "cover_url" : "avatar_url";
+  const pathColumn = kind === "cover" ? "cover_path" : "avatar_path";
+  let existingRes = await auth.client.from("profiles").select(`${urlColumn}, ${pathColumn}`).eq("id", auth.userId).maybeSingle();
+  if (existingRes.error && isMissingProfilePathColumnError(existingRes.error)) {
+    existingRes = await auth.client.from("profiles").select(urlColumn).eq("id", auth.userId).maybeSingle();
+  }
+  const existingRow = existingRes.data || null;
+  const prevUrl = String(existingRow?.[urlColumn] || "");
+  const prevPath = String(existingRow?.[pathColumn] || "");
+  let clearRes = await auth.client.from("profiles").update({ [urlColumn]: "", [pathColumn]: "" }).eq("id", auth.userId);
+  if (clearRes.error && isMissingProfilePathColumnError(clearRes.error)) {
+    clearRes = await auth.client.from("profiles").update({ [urlColumn]: "" }).eq("id", auth.userId);
+  }
+  if (clearRes.error) {
+    return res.status(400).json({ ok: false, error: clearRes.error.message });
+  }
+  if (prevPath) {
+    await deleteProfileImageByPath(auth.client, auth.userId, prevPath);
   }
   if (prevUrl) {
     await deleteProfileImageFromUrl(auth.client, auth.userId, prevUrl);
   }
-  return res.json({ ok: true, kind, url: "" });
+  return res.json({ ok: true, kind, url: "", storagePath: "" });
 });
 
 // server/routes/cart.ts
@@ -1342,6 +1895,7 @@ cartRouter.use(requireAuth, (_req, res, next) => {
 });
 var addCartItemSchema = z3.object({
   productId: z3.string().trim().min(1).max(160),
+  variantId: z3.string().uuid().optional().nullable(),
   color: z3.string().trim().max(80).optional(),
   storage: z3.string().trim().max(80).optional(),
   quantity: z3.number().int().min(1).max(999).default(1)
@@ -1352,6 +1906,35 @@ var updateCartQtySchema = z3.object({
 function buildVariantKey(productId, color, storage) {
   return `${productId}__${color || "Standard"}__${storage || ""}`;
 }
+function normalizeVariantPart(val) {
+  return String(val || "").trim().toLowerCase();
+}
+async function resolveCartVariantIds(client, items) {
+  const productIds = [...new Set(items.map((i) => i.id).filter(Boolean))];
+  if (productIds.length === 0) return items;
+  const { data: variants, error } = await client.from("product_variants").select("id, product_id, color, storage, stock_quantity, price_override, is_active").in("product_id", productIds).eq("is_active", true);
+  if (error || !Array.isArray(variants) || variants.length === 0) {
+    return items;
+  }
+  return items.map((item) => {
+    const prodVariants = variants.filter((v) => String(v.product_id) === item.id);
+    if (prodVariants.length === 0) return item;
+    const targetColor = normalizeVariantPart(item.color);
+    const targetStorage = normalizeVariantPart(item.storage);
+    const matched = prodVariants.find((v) => {
+      const vColor = normalizeVariantPart(v.color);
+      const vStorage = normalizeVariantPart(v.storage);
+      return vColor === targetColor && vStorage === targetStorage;
+    });
+    if (!matched) return item;
+    return {
+      ...item,
+      variantId: String(matched.id),
+      stock: Number(matched.stock_quantity ?? item.stock),
+      ...matched.price_override !== null && matched.price_override !== void 0 ? { price: Number(matched.price_override) } : {}
+    };
+  });
+}
 function mapJoinedCartRow(row) {
   const product = row.products || {};
   const color = String(row.selected_color || "Standard");
@@ -1361,6 +1944,7 @@ function mapJoinedCartRow(row) {
     cartItemId: String(row.id || ""),
     variantKey: String(row.variant_key || buildVariantKey(productId, color, storage)),
     id: productId,
+    variantId: null,
     slug: String(product.slug || productId),
     name: String(product.name || "Product"),
     brand: String(product.brand_name || product.brand || ""),
@@ -1368,7 +1952,6 @@ function mapJoinedCartRow(row) {
     image: String(product.image_url || ""),
     price: Number(product.price || 0),
     originalPrice: Number(product.original_price || product.price || 0),
-    resellerPrice: Number(product.reseller_price || 0),
     stock: Number(product.stock_quantity ?? product.stock ?? 0),
     color,
     storage,
@@ -1379,7 +1962,7 @@ function mapJoinedCartRow(row) {
 cartRouter.get("/", async (req, res) => {
   const auth = req.auth;
   const { data, error } = await auth.client.from("cart_items").select(
-    "id, user_id, product_id, variant_key, selected_color, selected_storage, quantity, created_at, updated_at, products(id, slug, name, brand_name, category_slug, image_url, price, original_price, reseller_price, stock_quantity, is_active)"
+    "id, user_id, product_id, variant_key, selected_color, selected_storage, quantity, created_at, updated_at, products(id, slug, name, brand_name, category_slug, image_url, price, original_price, stock_quantity, is_active)"
   ).eq("user_id", auth.userId).order("created_at", { ascending: true });
   if (error) {
     return res.status(isSchemaMissingError(error) ? 503 : 500).json({
@@ -1387,10 +1970,12 @@ cartRouter.get("/", async (req, res) => {
       error: isSchemaMissingError(error) ? "Cart table not migrated yet. Run migration 008_cart_isolation_and_reseller_applications.sql." : "Failed to load cart."
     });
   }
+  const mapped = (data || []).map((row) => mapJoinedCartRow(row));
+  const enriched = await resolveCartVariantIds(auth.client, mapped);
   return res.json({
     ok: true,
     userId: auth.userId,
-    items: (data || []).map((row) => mapJoinedCartRow(row))
+    items: enriched
   });
 });
 cartRouter.post("/", async (req, res) => {
@@ -1399,14 +1984,29 @@ cartRouter.post("/", async (req, res) => {
     return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
   }
   const auth = req.auth;
-  const color = parsed.data.color || "Standard";
-  const storage = parsed.data.storage || "";
+  let color = parsed.data.color || "Standard";
+  let storage = parsed.data.storage || "";
+  let validatedVariantId = null;
+  if (parsed.data.variantId) {
+    const { data: variantRow, error: vErr } = await auth.client.from("product_variants").select("id, product_id, color, storage, is_active").eq("id", parsed.data.variantId).eq("product_id", parsed.data.productId).eq("is_active", true).maybeSingle();
+    if (vErr) {
+      return res.status(500).json({ ok: false, error: "Failed to validate selected variant." });
+    }
+    if (!variantRow) {
+      return res.status(400).json({ ok: false, error: "Selected variant is unavailable for this product." });
+    }
+    validatedVariantId = String(variantRow.id);
+    if (variantRow.color) color = String(variantRow.color);
+    if (variantRow.storage !== null && variantRow.storage !== void 0) {
+      storage = String(variantRow.storage);
+    }
+  }
   const variantKey = buildVariantKey(parsed.data.productId, color, storage);
   const { data: existing } = await auth.client.from("cart_items").select("id, quantity").eq("user_id", auth.userId).eq("product_id", parsed.data.productId).eq("variant_key", variantKey).maybeSingle();
   if (existing) {
     const nextQty = Math.min(Number(existing.quantity || 0) + parsed.data.quantity, 999);
     const { data: data2, error: error2 } = await auth.client.from("cart_items").update({ quantity: nextQty }).eq("id", existing.id).eq("user_id", auth.userId).select(
-      "id, user_id, product_id, variant_key, selected_color, selected_storage, quantity, products(id, slug, name, brand_name, category_slug, image_url, price, original_price, reseller_price, stock_quantity, is_active)"
+      "id, user_id, product_id, variant_key, selected_color, selected_storage, quantity, products(id, slug, name, brand_name, category_slug, image_url, price, original_price, stock_quantity, is_active)"
     ).single();
     if (error2) {
       return res.status(isSchemaMissingError(error2) ? 503 : 400).json({
@@ -1414,7 +2014,11 @@ cartRouter.post("/", async (req, res) => {
         error: error2.message || "Failed to update cart item."
       });
     }
-    return res.json({ ok: true, item: mapJoinedCartRow(data2) });
+    const baseItem2 = mapJoinedCartRow(data2);
+    const [item2] = await resolveCartVariantIds(auth.client, [
+      validatedVariantId ? { ...baseItem2, variantId: validatedVariantId } : baseItem2
+    ]);
+    return res.json({ ok: true, item: item2 });
   }
   const { data, error } = await auth.client.from("cart_items").insert({
     user_id: auth.userId,
@@ -1424,7 +2028,7 @@ cartRouter.post("/", async (req, res) => {
     selected_storage: storage,
     quantity: parsed.data.quantity
   }).select(
-    "id, user_id, product_id, variant_key, selected_color, selected_storage, quantity, products(id, slug, name, brand_name, category_slug, image_url, price, original_price, reseller_price, stock_quantity, is_active)"
+    "id, user_id, product_id, variant_key, selected_color, selected_storage, quantity, products(id, slug, name, brand_name, category_slug, image_url, price, original_price, stock_quantity, is_active)"
   ).single();
   if (error) {
     return res.status(isSchemaMissingError(error) ? 503 : 400).json({
@@ -1432,7 +2036,11 @@ cartRouter.post("/", async (req, res) => {
       error: isSchemaMissingError(error) ? "Cart table not migrated yet. Run migration 008." : error.message || "Failed to add item to cart."
     });
   }
-  return res.status(201).json({ ok: true, item: mapJoinedCartRow(data) });
+  const baseItem = mapJoinedCartRow(data);
+  const [item] = await resolveCartVariantIds(auth.client, [
+    validatedVariantId ? { ...baseItem, variantId: validatedVariantId } : baseItem
+  ]);
+  return res.status(201).json({ ok: true, item });
 });
 cartRouter.patch("/:variantKey", async (req, res) => {
   const parsed = updateCartQtySchema.safeParse(req.body);
@@ -1725,7 +2333,6 @@ resellerApplicationsRouter.post("/", async (req, res) => {
 });
 
 // server/routes/reseller.ts
-import crypto3 from "node:crypto";
 import { Router as Router7 } from "express";
 var resellerRouter = Router7();
 resellerRouter.use(requireAuth, requireRole("reseller"));
@@ -1779,7 +2386,7 @@ resellerRouter.get("/products", requireActiveReseller, async (req, res) => {
     });
   }
   const products = (data || []).map((row) => {
-    const mapped = mapProductRow(row);
+    const mapped = mapProductRow(row, { includeResellerPrice: true });
     const entry = assignedMap.get(row.id);
     if (entry && entry.customPrice !== null) {
       mapped.resellerPrice = entry.customPrice;
@@ -1798,7 +2405,10 @@ resellerRouter.get("/sales", requireActiveReseller, async (req, res) => {
   if (error) {
     return res.status(500).json({ ok: false, error: "Failed to load reseller orders." });
   }
-  return res.json({ ok: true, orders: (data || []).map(mapOrderRow) });
+  return res.json({
+    ok: true,
+    orders: (data || []).map((row) => mapOrderRow(row, { includeResellerFinancials: true }))
+  });
 });
 resellerRouter.get("/wallet", requireActiveReseller, async (req, res) => {
   const auth = req.auth;
@@ -1976,8 +2586,22 @@ resellerRouter.post("/orders", requireActiveReseller, async (req, res) => {
     return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
   }
   const auth = req.auth;
-  const headerIdem = String(req.headers["idempotency-key"] || "").trim();
-  const idempotencyKey = parsed.data.idempotencyKey || (headerIdem.length >= 8 && headerIdem.length <= 128 && /^[A-Za-z0-9._:-]+$/.test(headerIdem) ? headerIdem : `rs-ord-${crypto3.randomUUID()}`);
+  const idempotencyKey = extractValidIdempotencyKey(
+    parsed.data.idempotencyKey,
+    req.headers["idempotency-key"]
+  );
+  if (!idempotencyKey) {
+    return res.status(400).json({
+      ok: false,
+      error: "A valid idempotencyKey (8-128 chars) or Idempotency-Key header is required."
+    });
+  }
+  const resolvedItems = await resolveOrderItemsWithVariants(auth.client, parsed.data.items, {
+    includeSellingPrice: true
+  });
+  if (!resolvedItems.ok) {
+    return res.status(resolvedItems.status).json({ ok: false, error: resolvedItems.error });
+  }
   const deliveryZoneId = await resolveDeliveryZoneId(
     auth.client,
     parsed.data.deliveryZoneId,
@@ -1996,23 +2620,22 @@ resellerRouter.post("/orders", requireActiveReseller, async (req, res) => {
     shipping_address: parsed.data.address,
     delivery_method: parsed.data.deliveryMethod || "Nationwide Insured Courier",
     payment_method: parsed.data.paymentMethod || "Cash on Delivery",
-    items: parsed.data.items.map((item) => ({
-      product_id: item.productId,
-      ...item.variantId ? { variant_id: item.variantId } : {},
-      quantity: item.quantity,
-      variant: item.variant || "Standard",
-      selling_price: item.sellingPrice
-    }))
+    items: resolvedItems.items
   };
   const { data, error } = await auth.client.rpc("create_order_atomic", { p_payload: payload });
   if (error) {
     return res.status(400).json({ ok: false, error: error.message || "Reseller order failed." });
   }
-  return res.status(201).json({ ok: true, order: data });
+  const isReplay = Boolean(data?.idempotent_replay);
+  return res.status(isReplay ? 200 : 201).json({
+    ok: true,
+    idempotentReplay: isReplay,
+    order: data
+  });
 });
 
 // server/routes/admin.ts
-import crypto4 from "node:crypto";
+import crypto2 from "node:crypto";
 import { Router as Router8 } from "express";
 
 // server/audit.ts
@@ -2213,7 +2836,7 @@ adminRouter.get("/products", async (req, res) => {
   const total = count ?? (data || []).length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const products = (data || []).map((row) => {
-    const mapped = mapProductRow(row);
+    const mapped = mapProductRow(row, { includeResellerPrice: true });
     const images = Array.isArray(row.product_images) ? [...row.product_images].sort((a, b) => Number(a.display_order || 0) - Number(b.display_order || 0)) : [];
     return { ...mapped, images };
   });
@@ -2304,60 +2927,95 @@ adminRouter.post("/products", async (req, res) => {
     "product",
     data.id
   );
-  return res.status(201).json({ ok: true, product: mapProductRow(data) });
+  return res.status(201).json({ ok: true, product: mapProductRow(data, { includeResellerPrice: true }) });
 });
 adminRouter.patch("/products/:id", async (req, res) => {
   const id = String(req.params.id || "").trim();
-  const body = req.body || {};
-  const patch = {};
-  if (typeof body.name === "string") patch.name = body.name.trim();
-  if (body.price !== void 0) patch.price = Math.max(0, Number(body.price));
-  if (body.originalPrice !== void 0) patch.original_price = Math.max(0, Number(body.originalPrice));
-  if (body.resellerPrice !== void 0) patch.reseller_price = Math.max(0, Number(body.resellerPrice));
-  if (body.isActive !== void 0) patch.is_active = Boolean(body.isActive);
-  if (typeof body.category === "string") patch.category_slug = body.category;
-  if (typeof body.brand === "string") {
-    patch.brand_name = body.brand;
-    patch.brand_id = body.brand.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  if (!id) return res.status(400).json({ ok: false, error: "Product ID is required." });
+  const parsed = productPatchSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
   }
-  if (typeof body.badge === "string") patch.badge = body.badge;
-  if (typeof body.description === "string") patch.description = body.description;
-  if (typeof body.image === "string") patch.image_url = body.image;
-  const hasStockEdit = body.stock !== void 0;
+  const p = parsed.data;
+  const { data: existing, error: fetchErr } = await req.auth.client.from("products").select("*").eq("id", id).maybeSingle();
+  if (fetchErr) {
+    return res.status(isSchemaMissingError(fetchErr) ? 503 : 500).json({ ok: false, error: "Failed to load product." });
+  }
+  if (!existing) {
+    return res.status(404).json({ ok: false, error: "Product not found." });
+  }
+  const patch = {};
+  if (p.name !== void 0) patch.name = p.name;
+  if (p.slug !== void 0) {
+    const safeSlug = p.slug.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    if (!safeSlug) return res.status(400).json({ ok: false, error: "Invalid product slug." });
+    patch.slug = safeSlug;
+  }
+  if (p.sku !== void 0) patch.sku = p.sku;
+  if (p.price !== void 0) patch.price = p.price;
+  if (p.originalPrice !== void 0) patch.original_price = p.originalPrice;
+  if (p.resellerPrice !== void 0) patch.reseller_price = p.resellerPrice;
+  if (p.isActive !== void 0) patch.is_active = p.isActive;
+  if (p.productStatus !== void 0) patch.product_status = p.productStatus;
+  if (p.category !== void 0) patch.category_slug = p.category;
+  if (p.subcategory !== void 0) patch.subcategory = p.subcategory;
+  if (p.brand !== void 0) {
+    patch.brand_name = p.brand;
+    patch.brand_id = p.brand.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  }
+  if (p.badge !== void 0) patch.badge = p.badge;
+  if (p.visualType !== void 0) patch.visual_type = p.visualType;
+  if (p.description !== void 0) patch.description = p.description;
+  if (p.image !== void 0) patch.image_url = p.image;
+  if (p.colors !== void 0) patch.colors = p.colors;
+  if (p.storage !== void 0) patch.storage_options = p.storage;
+  if (p.specifications !== void 0) patch.specifications = p.specifications;
+  if (p.featured !== void 0) patch.is_featured = p.featured;
+  if (p.trending !== void 0) patch.is_trending = p.trending;
+  if (p.newArrival !== void 0) patch.is_new_arrival = p.newArrival;
+  if (p.bestSelling !== void 0) patch.is_best_selling = p.bestSelling;
+  if (p.flashSale !== void 0) patch.is_flash_sale = p.flashSale;
+  if (p.onlineExclusive !== void 0) patch.online_exclusive = p.onlineExclusive;
+  if (p.preOrder !== void 0) patch.is_preorder = p.preOrder;
+  if (p.price !== void 0 || p.originalPrice !== void 0) {
+    const nextPrice = p.price !== void 0 ? p.price : Number(existing.price || 0);
+    const nextOriginalPrice = p.originalPrice !== void 0 ? p.originalPrice : Number(existing.original_price ?? nextPrice);
+    patch.discount_percent = nextOriginalPrice > nextPrice ? Math.round((nextOriginalPrice - nextPrice) / nextOriginalPrice * 100) : 0;
+  }
+  const hasStockEdit = p.stock !== void 0;
   if (hasStockEdit) {
-    const qty = Math.max(0, Math.floor(Number(body.stock)));
-    const reason = String(body.stockReason || "Updated via product editor").trim().slice(0, 300);
+    const reason = (p.stockReason || "Updated via product editor").trim().slice(0, 300);
     const { error: stockErr } = await req.auth.client.rpc("adjust_inventory_atomic", {
       p_product_id: id,
       p_variant_id: null,
-      p_new_stock: qty,
+      p_new_stock: p.stock,
       p_reason: reason
     });
     if (stockErr) {
       return res.status(400).json({ ok: false, error: stockErr.message || "Stock adjustment failed." });
     }
   }
-  let data;
+  let data = existing;
   if (Object.keys(patch).length > 0) {
     const updateRes = await req.auth.client.from("products").update(patch).eq("id", id).select("*").single();
     if (updateRes.error) return res.status(400).json({ ok: false, error: updateRes.error.message });
     data = updateRes.data;
-  } else {
-    const fetchRes = await req.auth.client.from("products").select("*").eq("id", id).single();
-    if (fetchRes.error) return res.status(404).json({ ok: false, error: fetchRes.error.message });
-    data = fetchRes.data;
+  } else if (hasStockEdit) {
+    const refetchRes = await req.auth.client.from("products").select("*").eq("id", id).single();
+    if (refetchRes.error) return res.status(404).json({ ok: false, error: refetchRes.error.message });
+    data = refetchRes.data;
   }
   const changedFields = [...Object.keys(patch), ...hasStockEdit ? ["stock_quantity"] : []];
   await logAdminAction(
     req,
     "update_product",
     data.name,
-    `Updated product "${data.name}" fields: ${changedFields.join(", ")}`,
+    `Updated product "${data.name}" fields: ${changedFields.join(", ") || "none"}`,
     { productId: id, changedFields, price: data.price, stock: data.stock_quantity },
     "product",
     id
   );
-  return res.json({ ok: true, product: mapProductRow(data) });
+  return res.json({ ok: true, product: mapProductRow(data, { includeResellerPrice: true }) });
 });
 adminRouter.get("/inventory/config", async (req, res) => {
   const threshold = await getLowStockThreshold(req.auth.client);
@@ -2735,7 +3393,12 @@ adminRouter.patch("/categories/:slug", async (req, res) => {
   if (parsed.data.isActive !== void 0) patch.is_active = parsed.data.isActive;
   if (parsed.data.displayOrder !== void 0) patch.display_order = parsed.data.displayOrder;
   const { data, error } = await req.auth.client.from("categories").update(patch).eq("slug", String(req.params.slug)).select("*").single();
-  if (error) return res.status(400).json({ ok: false, error: error.message });
+  if (error) {
+    return res.status(error.code === "PGRST116" ? 404 : 400).json({
+      ok: false,
+      error: error.code === "PGRST116" ? "Category not found." : error.message
+    });
+  }
   await logAdminAction(
     req,
     "update_category",
@@ -2762,8 +3425,22 @@ adminRouter.patch("/brands/:id", async (req, res) => {
   if (parsed.data.logoUrl !== void 0) patch.logo_url = parsed.data.logoUrl;
   if (parsed.data.isActive !== void 0) patch.is_active = parsed.data.isActive;
   if (parsed.data.displayOrder !== void 0) patch.display_order = parsed.data.displayOrder;
+  if (Object.keys(patch).length === 0) {
+    return res.status(400).json({ ok: false, error: "No valid brand fields provided to update." });
+  }
   const { data, error } = await req.auth.client.from("brands").update(patch).eq("id", String(req.params.id)).select("*").single();
-  if (error) return res.status(400).json({ ok: false, error: error.message });
+  if (error) {
+    if (error.code === "PGRST116") {
+      return res.status(404).json({ ok: false, error: "Brand not found." });
+    }
+    if (isPermissionDeniedError(error)) {
+      return res.status(403).json({
+        ok: false,
+        error: "Permission denied for table brands. Grant UPDATE on public.brands to the authenticated role while keeping the admin-only RLS policy enabled."
+      });
+    }
+    return res.status(400).json({ ok: false, error: error.message });
+  }
   await logAdminAction(
     req,
     "update_brand",
@@ -2778,40 +3455,20 @@ adminRouter.patch("/brands/:id", async (req, res) => {
 adminRouter.get("/orders", async (req, res) => {
   const { data, error } = await req.auth.client.from("orders").select("*, order_items(*), order_tracking_events(*)").order("created_at", { ascending: false }).limit(500);
   if (error) {
-    const [ordersCheck, itemsCheck, eventsCheck] = await Promise.all([
-      req.auth.client.from("orders").select("id").limit(1),
-      req.auth.client.from("order_items").select("id").limit(1),
-      req.auth.client.from("order_tracking_events").select("id").limit(1)
-    ]);
-    const pickErr = (err) => err ? {
-      ok: false,
-      code: err.code || null,
-      message: err.message || null,
-      details: err.details || null,
-      hint: err.hint || null
-    } : { ok: true };
-    const diagnostic = {
-      combinedError: {
-        code: error.code || null,
-        message: error.message || null,
-        details: error.details || null,
-        hint: error.hint || null
-      },
-      tableChecks: {
-        orders: pickErr(ordersCheck.error),
-        order_items: pickErr(itemsCheck.error),
-        order_tracking_events: pickErr(eventsCheck.error)
-      }
-    };
-    console.error("[TechVault Admin Orders] Failed to load orders:", diagnostic);
+    console.error("[TechVault Admin Orders] Failed to load orders:", {
+      code: error.code || null,
+      message: error.message || null
+    });
     return res.status(isSchemaMissingError(error) ? 503 : 500).json({
       ok: false,
       schemaReady: !isSchemaMissingError(error),
-      error: isSchemaMissingError(error) ? "Database schema not migrated yet." : "Failed to load orders.",
-      diagnostic
+      error: isSchemaMissingError(error) ? "Database schema not migrated yet." : "Failed to load orders."
     });
   }
-  return res.json({ ok: true, orders: (data || []).map(mapOrderRow) });
+  return res.json({
+    ok: true,
+    orders: (data || []).map((row) => mapOrderRow(row, { includeResellerFinancials: true }))
+  });
 });
 adminRouter.patch("/orders/:id", async (req, res) => {
   const parsed = updateOrderTrackingSchema.safeParse(req.body);
@@ -2862,6 +3519,22 @@ adminRouter.post("/orders/:id/restore-inventory", async (req, res) => {
   const orderIdOrNumber = String(req.params.id || "").trim();
   const dbId = await resolveOrderDbId(req.auth.client, orderIdOrNumber);
   if (!dbId) return res.status(404).json({ ok: false, error: "Order not found." });
+  const { data: orderRow, error: orderErr } = await req.auth.client.from("orders").select("id, order_status, inventory_restored_at").eq("id", dbId).maybeSingle();
+  if (orderErr || !orderRow) {
+    return res.status(404).json({ ok: false, error: "Order not found." });
+  }
+  if (orderRow.order_status === "Failed Delivery") {
+    return res.status(400).json({
+      ok: false,
+      error: "Stock cannot be automatically restored for Failed Delivery orders. Confirm the parcel physically returned to the warehouse, mark the order as Returned, and then restore stock."
+    });
+  }
+  if (orderRow.inventory_restored_at) {
+    return res.status(400).json({
+      ok: false,
+      error: "Inventory has already been restored for this order."
+    });
+  }
   const reason = String(req.body?.reason || "").trim().slice(0, 300);
   const { data, error } = await req.auth.client.rpc("restore_order_inventory_atomic", {
     p_order_id: dbId,
@@ -2876,7 +3549,7 @@ adminRouter.post("/orders/:id/return", async (req, res) => {
   const orderIdOrNumber = String(req.params.id || "").trim();
   const dbId = await resolveOrderDbId(req.auth.client, orderIdOrNumber);
   if (!dbId) return res.status(404).json({ ok: false, error: "Order not found." });
-  const idempotencyKey = parsed.data.idempotencyKey || `ret-${crypto4.randomUUID()}`;
+  const idempotencyKey = parsed.data.idempotencyKey || `ret-${crypto2.randomUUID()}`;
   const rpcItems = parsed.data.items.map((item) => ({
     ...item.orderItemId ? { order_item_id: item.orderItemId } : {},
     ...item.productId ? { product_id: item.productId } : {},
@@ -2893,11 +3566,12 @@ adminRouter.post("/orders/:id/return", async (req, res) => {
   if (error) return res.status(400).json({ ok: false, error: error.message || "Return processing failed." });
   return res.json({ ok: true, result: data });
 });
-async function queryCustomers(req, res) {
+async function runCustomerQuery(req, includePathColumns) {
   const q = sanitizeSearch(req.query.q);
   const status = String(req.query.status || "all").trim();
   const limit = Math.min(Math.max(1, Number(req.query.limit) || 100), 200);
-  let query = req.auth.client.from("profiles").select("id, email, full_name, phone, city, address, avatar_url, cover_url, role, account_status, created_at").order("created_at", { ascending: false }).limit(limit);
+  const cols = includePathColumns ? "id, email, full_name, phone, city, address, avatar_url, cover_url, avatar_path, cover_path, role, account_status, created_at" : "id, email, full_name, phone, city, address, avatar_url, cover_url, role, account_status, created_at";
+  let query = req.auth.client.from("profiles").select(cols).order("created_at", { ascending: false }).limit(limit);
   if (req.query.role) {
     const roleFilter = String(req.query.role).trim();
     if (["customer", "reseller", "admin"].includes(roleFilter)) {
@@ -2910,14 +3584,31 @@ async function queryCustomers(req, res) {
   if (q) {
     query = query.or(`full_name.ilike.%${q}%,city.ilike.%${q}%,phone.ilike.%${q}%,email.ilike.%${q}%`);
   }
-  const { data, error } = await query;
+  return query;
+}
+async function queryCustomers(req, res) {
+  let result = await runCustomerQuery(req, true);
+  if (result.error && (result.error.code === "42703" || /avatar_path|cover_path/i.test(result.error.message || ""))) {
+    result = await runCustomerQuery(req, false);
+  }
+  const { data, error } = result;
   if (error) {
     return res.status(isSchemaMissingError(error) ? 503 : 500).json({
       ok: false,
       error: isSchemaMissingError(error) ? "Database schema not migrated yet." : "Failed to search customers."
     });
   }
-  return res.json({ ok: true, users: data || [], customers: data || [] });
+  const rows = await Promise.all(
+    (data || []).map(async (row) => {
+      const media = await resolveProfileMediaUrls(req.auth.client, row);
+      return {
+        ...row,
+        avatar_url: media.avatarUrl,
+        cover_url: media.coverUrl
+      };
+    })
+  );
+  return res.json({ ok: true, users: rows, customers: rows });
 }
 adminRouter.get("/users", queryCustomers);
 adminRouter.get("/customers", (req, res) => {
@@ -2962,11 +3653,20 @@ adminRouter.patch("/customers/:id/status", async (req, res) => {
 adminRouter.get("/resellers", async (req, res) => {
   const q = sanitizeSearch(req.query.q);
   const status = String(req.query.status || "all").trim();
-  let query = req.auth.client.from("reseller_profiles").select("*, profiles(email, full_name, phone, city, avatar_url)").order("created_at", { ascending: false }).limit(200);
-  if (status && status !== "all") {
-    query = query.eq("reseller_status", status);
+  const buildResellerQuery = (includePathCol) => {
+    let query = req.auth.client.from("reseller_profiles").select(
+      includePathCol ? "*, profiles(email, full_name, phone, city, avatar_url, avatar_path)" : "*, profiles(email, full_name, phone, city, avatar_url)"
+    ).order("created_at", { ascending: false }).limit(200);
+    if (status && status !== "all") {
+      query = query.eq("reseller_status", status);
+    }
+    return query;
+  };
+  let result = await buildResellerQuery(true);
+  if (result.error && (result.error.code === "42703" || /avatar_path/i.test(result.error.message || ""))) {
+    result = await buildResellerQuery(false);
   }
-  const { data, error } = await query;
+  const { data, error } = result;
   if (error) {
     return res.status(isSchemaMissingError(error) ? 503 : 500).json({
       ok: false,
@@ -2990,7 +3690,15 @@ adminRouter.get("/resellers", async (req, res) => {
       ].filter(Boolean).some((val) => String(val).toLowerCase().includes(needle));
     });
   }
-  return res.json({ ok: true, resellers: rows });
+  const hydratedRows = await Promise.all(
+    rows.map(async (r) => {
+      const p = r.profiles;
+      if (!p) return r;
+      const media = await resolveProfileMediaUrls(req.auth.client, p);
+      return { ...r, profiles: { ...p, avatar_url: media.avatarUrl } };
+    })
+  );
+  return res.json({ ok: true, resellers: hydratedRows });
 });
 adminRouter.patch("/resellers/:id", async (req, res) => {
   const allowedStatus = ["Pending Review", "Active", "Suspended", "Rejected"];
@@ -3723,7 +4431,7 @@ adminRouter.post("/resellers/:id/wallet-adjustment", async (req, res) => {
   }
   const transactionType = parsed.data.transactionType || "adjustment";
   const rawRef = (parsed.data.referenceId || parsed.data.idempotencyKey || "").trim();
-  const referenceId = rawRef || `${transactionType.toUpperCase()}-${crypto4.randomUUID()}`;
+  const referenceId = rawRef || `${transactionType.toUpperCase()}-${crypto2.randomUUID()}`;
   const description = (parsed.data.description || parsed.data.reason || "").trim();
   const { data, error } = await req.auth.client.rpc("record_reseller_wallet_adjustment_atomic", {
     p_reseller_id: resellerId,
@@ -3827,6 +4535,38 @@ adminRouter.post("/users/:id/grant-admin", async (req, res) => {
       ok: false,
       error: error.message || "Failed to grant admin role."
     });
+  }
+  return res.json({ ok: true, result: data });
+});
+adminRouter.post("/users/:id/role", async (req, res) => {
+  const targetUserId = String(req.params.id || "").trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetUserId)) {
+    return res.status(400).json({ ok: false, error: "Valid user UUID required." });
+  }
+  const parsed = changeUserRoleSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  }
+  const { data, error } = await req.auth.client.rpc("change_user_role_atomic", {
+    p_target_user_id: targetUserId,
+    p_new_role: parsed.data.role,
+    p_note: parsed.data.note || ""
+  });
+  if (error) {
+    const msg = error.message || "Failed to update user role.";
+    if (isSchemaMissingError(error) && /change_user_role_atomic/i.test(msg)) {
+      return res.status(503).json({
+        ok: false,
+        error: "Role management RPC is not installed yet. Apply migration 015_admin_user_role_management.sql in Supabase."
+      });
+    }
+    if (isPermissionDeniedError(error) || /forbidden/i.test(msg)) {
+      return res.status(403).json({ ok: false, error: msg });
+    }
+    if (/last active administrator|pending withdrawal/i.test(msg)) {
+      return res.status(409).json({ ok: false, error: msg });
+    }
+    return res.status(400).json({ ok: false, error: msg });
   }
   return res.json({ ok: true, result: data });
 });
@@ -3946,17 +4686,579 @@ adminRouter.post("/coupons", async (req, res) => {
   );
   return res.status(201).json({ ok: true, coupon: data });
 });
+var SITE_SETTINGS_PERMISSION_MSG = "Permission denied updating site_settings in Supabase. Ensure GRANT INSERT, UPDATE ON public.site_settings TO authenticated and the site_settings_admin_write RLS policy are applied.";
+function handleSiteSettingsError(res, error) {
+  if (isPermissionDeniedError(error)) {
+    return res.status(403).json({ ok: false, error: SITE_SETTINGS_PERMISSION_MSG });
+  }
+  if (isSchemaMissingError(error)) {
+    return res.status(503).json({ ok: false, error: "Database schema not migrated yet." });
+  }
+  return res.status(400).json({ ok: false, error: error.message || "Failed to save website content." });
+}
+async function readSiteSetting(client, key) {
+  const { data, error } = await client.from("site_settings").select("key, value").eq("key", key).maybeSingle();
+  if (error) throw error;
+  return { exists: Boolean(data), value: data?.value ?? null };
+}
+async function upsertSiteSetting(client, key, value, isPublic = true) {
+  return client.from("site_settings").upsert({
+    key,
+    value,
+    is_public: isPublic,
+    updated_at: (/* @__PURE__ */ new Date()).toISOString()
+  }).select("*").single();
+}
+function normalizeOrderedList(list) {
+  return [...list].sort((a, b) => Number(a.displayOrder ?? 0) - Number(b.displayOrder ?? 0)).map((item, idx) => ({ ...item, displayOrder: idx }));
+}
+adminRouter.get("/content", async (req, res) => {
+  const { data, error } = await req.auth.client.from("site_settings").select("key, value, updated_at").in("key", ["branding", "hero_slides", "store_policies", "store_faqs", "store_profile"]);
+  if (error) {
+    return handleSiteSettingsError(res, error);
+  }
+  const map = {};
+  for (const row of data || []) {
+    map[row.key] = row.value;
+  }
+  const brandingObj = map.branding && typeof map.branding === "object" && !Array.isArray(map.branding) ? map.branding : {};
+  const brandingStoreName = typeof brandingObj.storeName === "string" && brandingObj.storeName.trim() ? brandingObj.storeName.trim() : "TechVault";
+  const rawProfile = map.store_profile && typeof map.store_profile === "object" && !Array.isArray(map.store_profile) ? map.store_profile : {};
+  const { storeName: _ignoredProfileStoreName, ...cleanStoreProfile } = rawProfile;
+  return res.json({
+    ok: true,
+    branding: {
+      storeName: brandingStoreName,
+      logoUrl: typeof brandingObj.logoUrl === "string" && !/^data:/i.test(brandingObj.logoUrl) ? brandingObj.logoUrl : "",
+      logoAlt: brandingStoreName,
+      logoProvider: typeof brandingObj.logoProvider === "string" ? brandingObj.logoProvider : "",
+      logoPublicId: typeof brandingObj.logoPublicId === "string" ? brandingObj.logoPublicId : ""
+    },
+    heroSlidesConfigured: Object.prototype.hasOwnProperty.call(map, "hero_slides"),
+    heroSlides: Array.isArray(map.hero_slides) ? normalizeOrderedList(map.hero_slides) : [],
+    policies: Array.isArray(map.store_policies) ? normalizeOrderedList(map.store_policies) : [],
+    faqs: Array.isArray(map.store_faqs) ? normalizeOrderedList(map.store_faqs) : [],
+    storeProfile: cleanStoreProfile
+  });
+});
+adminRouter.put("/content/logo", async (req, res) => {
+  const parsed = brandingSettingSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  }
+  let prevBranding = {};
+  try {
+    const existing = await readSiteSetting(req.auth.client, "branding");
+    if (existing.value && typeof existing.value === "object" && !Array.isArray(existing.value)) {
+      prevBranding = existing.value;
+    }
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const resolvedStoreName = (parsed.data.storeName || String(prevBranding.storeName || "TechVault")).trim() || "TechVault";
+  const nextBranding = {
+    storeName: resolvedStoreName,
+    logoUrl: parsed.data.logoUrl,
+    logoAlt: resolvedStoreName,
+    logoProvider: parsed.data.logoUrl ? parsed.data.logoProvider : "",
+    logoPublicId: parsed.data.logoUrl ? parsed.data.logoPublicId : ""
+  };
+  const { data, error } = await upsertSiteSetting(req.auth.client, "branding", nextBranding, true);
+  if (error) return handleSiteSettingsError(res, error);
+  const oldProvider = String(prevBranding.logoProvider || "");
+  const oldPublicId = String(prevBranding.logoPublicId || "");
+  if (oldPublicId && oldPublicId !== nextBranding.logoPublicId) {
+    await deleteStoredImage(req.auth.client, oldProvider, oldPublicId);
+  }
+  await logAdminAction(
+    req,
+    "update_logo",
+    "branding",
+    nextBranding.logoUrl ? "Updated website logo" : "Cleared website logo",
+    { logoProvider: nextBranding.logoProvider, hasLogo: Boolean(nextBranding.logoUrl) },
+    "setting",
+    "branding"
+  );
+  return res.json({ ok: true, branding: data.value });
+});
+adminRouter.delete("/content/logo", async (req, res) => {
+  let prevBranding = {};
+  try {
+    const existing = await readSiteSetting(req.auth.client, "branding");
+    if (existing.value && typeof existing.value === "object" && !Array.isArray(existing.value)) {
+      prevBranding = existing.value;
+    }
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const resolvedStoreName = String(prevBranding.storeName || "TechVault").trim() || "TechVault";
+  const nextBranding = {
+    storeName: resolvedStoreName,
+    logoUrl: "",
+    logoAlt: resolvedStoreName,
+    logoProvider: "",
+    logoPublicId: ""
+  };
+  const { data, error } = await upsertSiteSetting(req.auth.client, "branding", nextBranding, true);
+  if (error) return handleSiteSettingsError(res, error);
+  const oldProvider = String(prevBranding.logoProvider || "");
+  const oldPublicId = String(prevBranding.logoPublicId || "");
+  if (oldPublicId) {
+    await deleteStoredImage(req.auth.client, oldProvider, oldPublicId);
+  }
+  await logAdminAction(req, "delete_logo", "branding", "Removed website logo", {}, "setting", "branding");
+  return res.json({ ok: true, branding: data.value });
+});
+adminRouter.post("/content/hero-slides", async (req, res) => {
+  const parsed = heroSlideCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  }
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "hero_slides");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const id = parsed.data.id || `hero-${Date.now()}-${crypto2.randomBytes(3).toString("hex")}`;
+  if (current.some((s) => s.id === id)) {
+    return res.status(409).json({ ok: false, error: "A slide with this id already exists." });
+  }
+  const newSlide = {
+    ...parsed.data,
+    id,
+    displayOrder: current.length
+  };
+  const nextList = normalizeOrderedList([...current, newSlide]);
+  const { error } = await upsertSiteSetting(req.auth.client, "hero_slides", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(
+    req,
+    "create_hero_slide",
+    newSlide.title,
+    `Created hero slide "${newSlide.title}"`,
+    { slideId: newSlide.id, isActive: newSlide.isActive },
+    "setting",
+    "hero_slides"
+  );
+  return res.status(201).json({ ok: true, slide: nextList.find((s) => s.id === id), heroSlides: nextList });
+});
+adminRouter.put("/content/hero-slides/reorder", async (req, res) => {
+  const parsed = contentReorderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  }
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "hero_slides");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const byId = new Map(current.map((s) => [String(s.id), s]));
+  const ordered = [];
+  const used = /* @__PURE__ */ new Set();
+  for (const id of parsed.data.orderedIds) {
+    const item = byId.get(id);
+    if (item && !used.has(id)) {
+      ordered.push(item);
+      used.add(id);
+    }
+  }
+  for (const item of current) {
+    const id = String(item.id);
+    if (!used.has(id)) ordered.push(item);
+  }
+  const nextList = ordered.map((s, idx) => ({ ...s, displayOrder: idx }));
+  const { error } = await upsertSiteSetting(req.auth.client, "hero_slides", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "reorder_hero_slides", "hero_slides", `Reordered ${nextList.length} hero slides`, { count: nextList.length }, "setting", "hero_slides");
+  return res.json({ ok: true, heroSlides: nextList });
+});
+adminRouter.patch("/content/hero-slides/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  const parsed = heroSlidePatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  }
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "hero_slides");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const idx = current.findIndex((s) => String(s.id) === id);
+  if (idx === -1) return res.status(404).json({ ok: false, error: "Hero slide not found." });
+  const oldSlide = current[idx];
+  const updatedSlide = { ...oldSlide, ...parsed.data, id };
+  const nextRaw = current.map((s, i) => i === idx ? updatedSlide : s);
+  const nextList = normalizeOrderedList(nextRaw);
+  const { error } = await upsertSiteSetting(req.auth.client, "hero_slides", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  const oldPublicId = String(oldSlide.publicId || "");
+  const oldProvider = String(oldSlide.provider || "");
+  const stillUsed = nextList.some((s) => String(s.publicId || "") === oldPublicId);
+  if (oldPublicId && !stillUsed) {
+    await deleteStoredImage(req.auth.client, oldProvider, oldPublicId);
+  }
+  await logAdminAction(
+    req,
+    "update_hero_slide",
+    String(updatedSlide.title || id),
+    `Updated hero slide "${updatedSlide.title || id}"`,
+    { slideId: id, changedFields: Object.keys(parsed.data) },
+    "setting",
+    "hero_slides"
+  );
+  return res.json({ ok: true, slide: nextList.find((s) => s.id === id), heroSlides: nextList });
+});
+adminRouter.delete("/content/hero-slides/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "hero_slides");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const target = current.find((s) => String(s.id) === id);
+  if (!target) return res.status(404).json({ ok: false, error: "Hero slide not found." });
+  const nextList = current.filter((s) => String(s.id) !== id).map((s, idx) => ({ ...s, displayOrder: idx }));
+  const { error } = await upsertSiteSetting(req.auth.client, "hero_slides", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  const oldPublicId = String(target.publicId || "");
+  const oldProvider = String(target.provider || "");
+  if (oldPublicId && !nextList.some((s) => String(s.publicId || "") === oldPublicId)) {
+    await deleteStoredImage(req.auth.client, oldProvider, oldPublicId);
+  }
+  await logAdminAction(req, "delete_hero_slide", String(target.title || id), `Deleted hero slide "${target.title || id}"`, { slideId: id }, "setting", "hero_slides");
+  return res.json({ ok: true, heroSlides: nextList });
+});
+adminRouter.post("/content/policies", async (req, res) => {
+  const parsed = storePolicyCreateSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_policies");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const id = parsed.data.id || `policy-${Date.now()}-${crypto2.randomBytes(3).toString("hex")}`;
+  if (current.some((p) => p.id === id)) {
+    return res.status(409).json({ ok: false, error: "A policy with this id already exists." });
+  }
+  const newPolicy = { ...parsed.data, id, displayOrder: current.length };
+  const nextList = normalizeOrderedList([...current, newPolicy]);
+  const { error } = await upsertSiteSetting(req.auth.client, "store_policies", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "create_policy", newPolicy.title, `Created store policy "${newPolicy.title}"`, { policyId: id }, "setting", "store_policies");
+  return res.status(201).json({ ok: true, policy: nextList.find((p) => p.id === id), policies: nextList });
+});
+adminRouter.put("/content/policies/reorder", async (req, res) => {
+  const parsed = contentReorderSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_policies");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const byId = new Map(current.map((p) => [String(p.id), p]));
+  const ordered = [];
+  const used = /* @__PURE__ */ new Set();
+  for (const id of parsed.data.orderedIds) {
+    const item = byId.get(id);
+    if (item && !used.has(id)) {
+      ordered.push(item);
+      used.add(id);
+    }
+  }
+  for (const item of current) {
+    const id = String(item.id);
+    if (!used.has(id)) ordered.push(item);
+  }
+  const nextList = ordered.map((p, idx) => ({ ...p, displayOrder: idx }));
+  const { error } = await upsertSiteSetting(req.auth.client, "store_policies", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "reorder_policies", "store_policies", `Reordered ${nextList.length} store policies`, { count: nextList.length }, "setting", "store_policies");
+  return res.json({ ok: true, policies: nextList });
+});
+adminRouter.patch("/content/policies/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  const parsed = storePolicyPatchSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_policies");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const idx = current.findIndex((p) => String(p.id) === id);
+  if (idx === -1) return res.status(404).json({ ok: false, error: "Policy not found." });
+  const updated = { ...current[idx], ...parsed.data, id };
+  const nextList = normalizeOrderedList(current.map((p, i) => i === idx ? updated : p));
+  const { error } = await upsertSiteSetting(req.auth.client, "store_policies", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "update_policy", String(updated.title || id), `Updated store policy "${updated.title || id}"`, { policyId: id }, "setting", "store_policies");
+  return res.json({ ok: true, policy: nextList.find((p) => p.id === id), policies: nextList });
+});
+adminRouter.delete("/content/policies/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_policies");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const target = current.find((p) => String(p.id) === id);
+  if (!target) return res.status(404).json({ ok: false, error: "Policy not found." });
+  const nextList = current.filter((p) => String(p.id) !== id).map((p, idx) => ({ ...p, displayOrder: idx }));
+  const { error } = await upsertSiteSetting(req.auth.client, "store_policies", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "delete_policy", String(target.title || id), `Deleted store policy "${target.title || id}"`, { policyId: id }, "setting", "store_policies");
+  return res.json({ ok: true, policies: nextList });
+});
+adminRouter.post("/content/faqs", async (req, res) => {
+  const parsed = storeFaqCreateSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_faqs");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const id = parsed.data.id || `faq-${Date.now()}-${crypto2.randomBytes(3).toString("hex")}`;
+  if (current.some((f) => f.id === id)) {
+    return res.status(409).json({ ok: false, error: "An FAQ with this id already exists." });
+  }
+  const newFaq = { ...parsed.data, id, displayOrder: current.length };
+  const nextList = normalizeOrderedList([...current, newFaq]);
+  const { error } = await upsertSiteSetting(req.auth.client, "store_faqs", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "create_faq", newFaq.question.slice(0, 80), `Created FAQ "${newFaq.question.slice(0, 80)}"`, { faqId: id }, "setting", "store_faqs");
+  return res.status(201).json({ ok: true, faq: nextList.find((f) => f.id === id), faqs: nextList });
+});
+adminRouter.put("/content/faqs/reorder", async (req, res) => {
+  const parsed = contentReorderSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_faqs");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const byId = new Map(current.map((f) => [String(f.id), f]));
+  const ordered = [];
+  const used = /* @__PURE__ */ new Set();
+  for (const id of parsed.data.orderedIds) {
+    const item = byId.get(id);
+    if (item && !used.has(id)) {
+      ordered.push(item);
+      used.add(id);
+    }
+  }
+  for (const item of current) {
+    const id = String(item.id);
+    if (!used.has(id)) ordered.push(item);
+  }
+  const nextList = ordered.map((f, idx) => ({ ...f, displayOrder: idx }));
+  const { error } = await upsertSiteSetting(req.auth.client, "store_faqs", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "reorder_faqs", "store_faqs", `Reordered ${nextList.length} FAQs`, { count: nextList.length }, "setting", "store_faqs");
+  return res.json({ ok: true, faqs: nextList });
+});
+adminRouter.patch("/content/faqs/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  const parsed = storeFaqPatchSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_faqs");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const idx = current.findIndex((f) => String(f.id) === id);
+  if (idx === -1) return res.status(404).json({ ok: false, error: "FAQ not found." });
+  const updated = { ...current[idx], ...parsed.data, id };
+  const nextList = normalizeOrderedList(current.map((f, i) => i === idx ? updated : f));
+  const { error } = await upsertSiteSetting(req.auth.client, "store_faqs", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "update_faq", String(updated.question || id).slice(0, 80), `Updated FAQ "${String(updated.question || id).slice(0, 80)}"`, { faqId: id }, "setting", "store_faqs");
+  return res.json({ ok: true, faq: nextList.find((f) => f.id === id), faqs: nextList });
+});
+adminRouter.delete("/content/faqs/:id", async (req, res) => {
+  const id = String(req.params.id || "").trim();
+  let current = [];
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_faqs");
+    if (Array.isArray(existing.value)) current = existing.value;
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+  const target = current.find((f) => String(f.id) === id);
+  if (!target) return res.status(404).json({ ok: false, error: "FAQ not found." });
+  const nextList = current.filter((f) => String(f.id) !== id).map((f, idx) => ({ ...f, displayOrder: idx }));
+  const { error } = await upsertSiteSetting(req.auth.client, "store_faqs", nextList, true);
+  if (error) return handleSiteSettingsError(res, error);
+  await logAdminAction(req, "delete_faq", String(target.question || id).slice(0, 80), `Deleted FAQ "${String(target.question || id).slice(0, 80)}"`, { faqId: id }, "setting", "store_faqs");
+  return res.json({ ok: true, faqs: nextList });
+});
+var DEFAULT_NOTIFICATIONS_CONFIG = {
+  orderPlacedEmail: true,
+  lowStockAlert: true,
+  resellerApplicationAlert: true,
+  dailyDigest: false
+};
+adminRouter.get("/settings/notifications_config", async (req, res) => {
+  try {
+    const existing = await readSiteSetting(req.auth.client, "notifications_config");
+    const raw = existing.value && typeof existing.value === "object" && !Array.isArray(existing.value) ? existing.value : {};
+    return res.json({
+      ok: true,
+      configured: existing.exists,
+      notificationsConfig: {
+        orderPlacedEmail: raw.orderPlacedEmail !== void 0 ? Boolean(raw.orderPlacedEmail) : DEFAULT_NOTIFICATIONS_CONFIG.orderPlacedEmail,
+        lowStockAlert: raw.lowStockAlert !== void 0 ? Boolean(raw.lowStockAlert) : DEFAULT_NOTIFICATIONS_CONFIG.lowStockAlert,
+        resellerApplicationAlert: raw.resellerApplicationAlert !== void 0 ? Boolean(raw.resellerApplicationAlert) : DEFAULT_NOTIFICATIONS_CONFIG.resellerApplicationAlert,
+        dailyDigest: raw.dailyDigest !== void 0 ? Boolean(raw.dailyDigest) : DEFAULT_NOTIFICATIONS_CONFIG.dailyDigest
+      }
+    });
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+});
+adminRouter.get("/settings/store_profile", async (req, res) => {
+  try {
+    const existing = await readSiteSetting(req.auth.client, "store_profile");
+    const raw = existing.value && typeof existing.value === "object" && !Array.isArray(existing.value) ? existing.value : {};
+    const { storeName: _ignoredStoreName, ...cleanProfile } = raw;
+    return res.json({ ok: true, storeProfile: cleanProfile });
+  } catch (err) {
+    return handleSiteSettingsError(res, err);
+  }
+});
 adminRouter.put("/settings/:key", async (req, res) => {
   const key = String(req.params.key || "").trim();
   if (!key || !/^[a-z0-9_]{2,60}$/i.test(key)) {
     return res.status(400).json({ ok: false, error: "Invalid setting key." });
   }
-  const { data, error } = await req.auth.client.from("site_settings").upsert({
-    key,
-    value: req.body?.value ?? {},
-    is_public: Boolean(req.body?.isPublic ?? true)
-  }).select("*").single();
-  if (error) return res.status(400).json({ ok: false, error: error.message });
+  let settingValue = req.body?.value ?? {};
+  let isPublic = Boolean(req.body?.isPublic ?? true);
+  let removedMedia = [];
+  if (key === "homepage_sections") {
+    const parsedSections = homepageSectionsSettingSchema.safeParse(req.body?.value);
+    if (!parsedSections.success) {
+      return res.status(400).json({ ok: false, error: formatZodError(parsedSections.error) });
+    }
+    const seenIds = /* @__PURE__ */ new Set();
+    const deduped = parsedSections.data.filter((sec) => {
+      if (seenIds.has(sec.id)) return false;
+      seenIds.add(sec.id);
+      return true;
+    });
+    settingValue = deduped.sort((a, b) => a.displayOrder - b.displayOrder);
+    isPublic = true;
+  } else if (key === "branding") {
+    const parsedBranding = brandingSettingSchema.safeParse(req.body?.value);
+    if (!parsedBranding.success) {
+      return res.status(400).json({ ok: false, error: formatZodError(parsedBranding.error) });
+    }
+    try {
+      const existing = await readSiteSetting(req.auth.client, "branding");
+      if (existing.value && typeof existing.value === "object" && !Array.isArray(existing.value)) {
+        const prev = existing.value;
+        const oldPublicId = String(prev.logoPublicId || "");
+        if (oldPublicId && oldPublicId !== parsedBranding.data.logoPublicId) {
+          removedMedia.push({ provider: String(prev.logoProvider || ""), publicId: oldPublicId });
+        }
+      }
+    } catch (err) {
+      return handleSiteSettingsError(res, err);
+    }
+    const normalizedStoreName = parsedBranding.data.storeName.trim() || "TechVault";
+    settingValue = {
+      ...parsedBranding.data,
+      storeName: normalizedStoreName,
+      logoAlt: normalizedStoreName,
+      logoProvider: parsedBranding.data.logoUrl ? parsedBranding.data.logoProvider : "",
+      logoPublicId: parsedBranding.data.logoUrl ? parsedBranding.data.logoPublicId : ""
+    };
+    isPublic = true;
+  } else if (key === "hero_slides") {
+    const parsedSlides = heroSlidesSettingSchema.safeParse(req.body?.value);
+    if (!parsedSlides.success) {
+      return res.status(400).json({ ok: false, error: formatZodError(parsedSlides.error) });
+    }
+    const nextSlides = normalizeOrderedList(parsedSlides.data);
+    try {
+      const existing = await readSiteSetting(req.auth.client, "hero_slides");
+      if (Array.isArray(existing.value)) {
+        const keptIds = new Set(nextSlides.map((s) => s.publicId).filter(Boolean));
+        for (const old of existing.value) {
+          const oldId = String(old.publicId || "");
+          if (oldId && !keptIds.has(oldId)) {
+            removedMedia.push({ provider: String(old.provider || ""), publicId: oldId });
+          }
+        }
+      }
+    } catch (err) {
+      return handleSiteSettingsError(res, err);
+    }
+    settingValue = nextSlides;
+    isPublic = true;
+  } else if (key === "store_policies") {
+    const parsedPolicies = storePoliciesSettingSchema.safeParse(req.body?.value);
+    if (!parsedPolicies.success) {
+      return res.status(400).json({ ok: false, error: formatZodError(parsedPolicies.error) });
+    }
+    settingValue = normalizeOrderedList(parsedPolicies.data);
+    isPublic = true;
+  } else if (key === "store_faqs") {
+    const parsedFaqs = storeFaqsSettingSchema.safeParse(req.body?.value);
+    if (!parsedFaqs.success) {
+      return res.status(400).json({ ok: false, error: formatZodError(parsedFaqs.error) });
+    }
+    settingValue = normalizeOrderedList(parsedFaqs.data);
+    isPublic = true;
+  } else if (key === "store_profile") {
+    const parsedProfile = storeProfileSettingSchema.safeParse(req.body?.value);
+    if (!parsedProfile.success) {
+      return res.status(400).json({ ok: false, error: formatZodError(parsedProfile.error) });
+    }
+    let existingProfile = {};
+    try {
+      const existing = await readSiteSetting(req.auth.client, "store_profile");
+      if (existing.value && typeof existing.value === "object" && !Array.isArray(existing.value)) {
+        existingProfile = existing.value;
+      }
+    } catch (err) {
+      return handleSiteSettingsError(res, err);
+    }
+    const { storeName: _ignoredExistingStoreName, ...cleanExisting } = existingProfile;
+    settingValue = { ...cleanExisting, ...parsedProfile.data };
+    isPublic = true;
+  } else if (key === "notifications_config") {
+    const parsedNotif = notificationsConfigSettingSchema.safeParse(req.body?.value);
+    if (!parsedNotif.success) {
+      return res.status(400).json({ ok: false, error: formatZodError(parsedNotif.error) });
+    }
+    settingValue = parsedNotif.data;
+    isPublic = false;
+  }
+  const { data, error } = await upsertSiteSetting(req.auth.client, key, settingValue, isPublic);
+  if (error) return handleSiteSettingsError(res, error);
+  for (const media of removedMedia) {
+    await deleteStoredImage(req.auth.client, media.provider, media.publicId);
+  }
   await logAdminAction(
     req,
     "update_site_setting",
@@ -4016,8 +5318,19 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith("index.html")) {
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+            res.setHeader("Pragma", "no-cache");
+          }
+        }
+      })
+    );
     app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.setHeader("Pragma", "no-cache");
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

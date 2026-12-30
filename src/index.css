@@ -43,7 +43,7 @@
   --tv-line: #e2e8f0;
   --card-wave-fill: #ffffff;
   --card-bg: #ffffff;
-  --card-border: rgba(226, 232, 240, 0.95);
+  --card-border: rgba(203, 219, 238, 0.88);
   --stage-bg:
     radial-gradient(120% 85% at 88% 8%, rgba(14, 165, 233, 0.16) 0%, rgba(224, 242, 254, 0) 58%),
     radial-gradient(95% 80% at 10% 92%, rgba(11, 99, 206, 0.11) 0%, rgba(224, 242, 254, 0) 56%),
@@ -365,32 +365,34 @@ html[data-lang="bn"] h3 {
   position: relative;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  box-shadow: 0 2px 10px -6px rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 6px 18px -12px rgba(11, 99, 206, 0.14);
   transition:
-    transform 240ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 220ms ease,
-    box-shadow 240ms ease,
+    box-shadow 260ms ease,
     background-color 220ms ease;
 }
 
 .product-card-wave:hover {
-  transform: translateY(-2px);
-  border-color: rgba(56, 189, 248, 0.58);
+  transform: translateY(-3px);
+  border-color: rgba(56, 189, 248, 0.62);
   box-shadow:
-    0 0 0 1px rgba(56, 189, 248, 0.2),
-    0 16px 32px -16px rgba(11, 99, 206, 0.32),
-    0 6px 14px -8px rgba(15, 23, 42, 0.12);
+    0 0 0 1px rgba(56, 189, 248, 0.18),
+    0 16px 32px -18px rgba(11, 99, 206, 0.28),
+    0 6px 14px -8px rgba(15, 23, 42, 0.1);
 }
 
 .dark .product-card-wave {
-  box-shadow: 0 4px 16px -8px rgba(2, 6, 23, 0.65);
+  box-shadow: 0 4px 16px -8px rgba(2, 6, 23, 0.6);
 }
 
 .dark .product-card-wave:hover {
-  border-color: rgba(56, 189, 248, 0.65);
+  border-color: rgba(56, 189, 248, 0.62);
   box-shadow:
-    0 0 0 1px rgba(56, 189, 248, 0.28),
-    0 16px 36px -14px rgba(14, 165, 233, 0.3);
+    0 0 0 1px rgba(56, 189, 248, 0.24),
+    0 16px 34px -16px rgba(14, 165, 233, 0.28);
 }
 
 .product-stage-surface {
@@ -496,49 +498,85 @@ html[data-lang="bn"] .tv-section-title {
 }
 
 .tv-quick-nav-icon-wrap {
-  background: radial-gradient(circle, rgba(14, 165, 233, 0.14) 0%, rgba(14, 165, 233, 0) 72%);
+  background: transparent;
 }
 
 .tv-quick-nav-icon-wrap--active {
-  background: radial-gradient(circle, rgba(14, 165, 233, 0.28) 0%, rgba(11, 99, 206, 0.08) 52%, rgba(14, 165, 233, 0) 76%);
+  background: rgba(14, 116, 224, 0.1);
 }
 
 .dark .tv-quick-nav-icon-wrap {
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.2) 0%, rgba(56, 189, 248, 0) 74%);
+  background: transparent;
 }
 
 .dark .tv-quick-nav-icon-wrap--active {
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.34) 0%, rgba(14, 116, 224, 0.1) 54%, rgba(56, 189, 248, 0) 78%);
+  background: rgba(56, 189, 248, 0.14);
 }
 
 .tv-quick-nav-icon {
-  color: #0e74e4;
-  filter:
-    drop-shadow(0 0 4px rgba(14, 116, 224, 0.36))
-    drop-shadow(0 1px 2px rgba(11, 99, 206, 0.2));
+  color: #0b63ce;
 }
 
 .dark .tv-quick-nav-icon {
   color: #38bdf8;
-  filter:
-    drop-shadow(0 0 6px rgba(56, 189, 248, 0.48))
-    drop-shadow(0 1px 2px rgba(14, 165, 233, 0.24));
 }
 
 .tv-quick-nav-icon--active,
 .group:hover .tv-quick-nav-icon {
-  color: #0b63ce;
-  filter:
-    drop-shadow(0 0 7px rgba(14, 165, 233, 0.58))
-    drop-shadow(0 1px 3px rgba(11, 99, 206, 0.32));
+  color: #084ca0;
 }
 
 .dark .tv-quick-nav-icon--active,
 .dark .group:hover .tv-quick-nav-icon {
   color: #7dd3fc;
-  filter:
-    drop-shadow(0 0 8px rgba(56, 189, 248, 0.68))
-    drop-shadow(0 1px 4px rgba(14, 165, 233, 0.36));
+}
+
+/* ==========================================================================
+   Seamless Right-to-Left Marquee (Announcement Bar & Shop by Brand)
+   ========================================================================== */
+
+@keyframes tvMarqueeRtl {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.tv-marquee-viewport {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 32px,
+    #000 calc(100% - 32px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 32px,
+    #000 calc(100% - 32px),
+    transparent 100%
+  );
+}
+
+.tv-marquee-track {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  will-change: transform;
+  animation: tvMarqueeRtl 38s linear infinite;
+}
+
+.tv-marquee-track--brands {
+  animation-duration: 75s;
+}
+
+.tv-marquee-viewport:hover .tv-marquee-track,
+.tv-marquee-viewport:focus-within .tv-marquee-track {
+  animation-play-state: paused;
 }
 
 /* Keep footer links & floating WhatsApp button clear of the mobile bottom nav */
@@ -563,6 +601,18 @@ html[data-lang="bn"] .tv-section-title {
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+  .tv-marquee-viewport {
+    overflow-x: auto;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .tv-marquee-track {
+    animation: none !important;
+    transform: none !important;
+  }
+  .tv-marquee-clone {
+    display: none !important;
   }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

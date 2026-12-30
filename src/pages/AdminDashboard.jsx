@@ -11,6 +11,8 @@ import {
   Plus,
   Pencil,
   Trash2,
+  Archive,
+  RotateCcw,
   X,
   Search,
   Menu,
@@ -49,6 +51,7 @@ import AdminCoupons from '../components/admin/AdminCoupons.jsx';
 import AdminContent from '../components/admin/AdminContent.jsx';
 import AdminSystem from '../components/admin/AdminSystem.jsx';
 import ProductImageUploader from '../components/admin/ProductImageUploader.jsx';
+import ProductVideoUploader from '../components/admin/ProductVideoUploader.jsx';
 import AdminInventoryPanel from '../components/admin/AdminInventoryPanel.jsx';
 import HomepageSectionTagSelector, {
   extractSectionFlags,
@@ -155,13 +158,24 @@ export default function AdminDashboard() {
   const [selectedProdIds, setSelectedProdIds] = useState([]);
   const [editingProduct, setEditingProduct] = useState(null);
   const [editingOriginalStock, setEditingOriginalStock] = useState(null);
+  const [editingHasActiveVariants, setEditingHasActiveVariants] = useState(false);
   const [editImages, setEditImages] = useState([]);
   const [editOriginalImages, setEditOriginalImages] = useState([]);
+  const [editImagesLoaded, setEditImagesLoaded] = useState(false);
+  const [editVideo, setEditVideo] = useState(null);
+  const [editVideoChanged, setEditVideoChanged] = useState(false);
+  const [editTempVideoPaths, setEditTempVideoPaths] = useState([]);
   const [deleteProdTarget, setDeleteProdTarget] = useState(null);
+  const [deleteProdBusy, setDeleteProdBusy] = useState(false);
+  const [archiveProdTarget, setArchiveProdTarget] = useState(null);
+  const [archiveProdBusy, setArchiveProdBusy] = useState(false);
+  const [togglingProdId, setTogglingProdId] = useState(null);
   const [pendingProdAction, setPendingProdAction] = useState(null);
   const [prodActionBusy, setProdActionBusy] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newProdImages, setNewProdImages] = useState([]);
+  const [newProdVideo, setNewProdVideo] = useState(null);
+  const [newProdTempVideoPaths, setNewProdTempVideoPaths] = useState([]);
   const [newProd, setNewProd] = useState({
     name: '',
     brand: 'Apple',
@@ -210,6 +224,7 @@ export default function AdminDashboard() {
       const vis = visibilityService.getProductVisibilityReason(p, categories, brands);
       if (prodVisFilter === 'visible' && !vis.visible) return false;
       if (prodVisFilter === 'hidden' && vis.visible) return false;
+      if (prodVisFilter === 'archived' && p.productStatus !== 'Archived') return false;
       if (prodVisFilter === 'in_stock' && Number(p.stock) <= 0) return false;
       if (prodVisFilter === 'low' && !(Number(p.stock) > 0 && Number(p.stock) <= lowStockThreshold)) return false;
       if (prodVisFilter === 'out' && Number(p.stock) > 0) return false;
@@ -280,10 +295,55 @@ export default function AdminDashboard() {
     ? remotePageData.items
     : filteredProducts.slice((safeProdPage - 1) * PRODUCTS_PER_PAGE, safeProdPage * PRODUCTS_PER_PAGE);
 
+  const discardTempVideoPaths = (paths, keepPath = '') => {
+    if (!backendReady || !Array.isArray(paths) || paths.length === 0) return;
+    const unique = new Set(paths.filter((p) => p && p !== keepPath));
+    for (const p of unique) {
+      apiClient.delete(`/api/admin/products/video-object?path=${encodeURIComponent(p)}`).catch(() => {});
+    }
+  };
+
+  const cancelAddForm = () => {
+    discardTempVideoPaths(newProdTempVideoPaths);
+    setNewProdTempVideoPaths([]);
+    setNewProdVideo(null);
+    setShowAddForm(false);
+  };
+
+  const closeEditModal = ({ skipDiscard = false } = {}) => {
+    if (!skipDiscard) {
+      discardTempVideoPaths(editTempVideoPaths);
+    }
+    setEditingProduct(null);
+    setEditingOriginalStock(null);
+    setEditingHasActiveVariants(false);
+    setEditImages([]);
+    setEditOriginalImages([]);
+    setEditImagesLoaded(false);
+    setEditVideo(null);
+    setEditVideoChanged(false);
+    setEditTempVideoPaths([]);
+  };
+
   const openEditProduct = async (product) => {
     setEditingProduct({ ...product, ...extractSectionFlags(product) });
     setEditingOriginalStock(Number(product.stock ?? 0));
-    const seedImgs = Array.isArray(product.images) && product.images.length > 0
+    setEditingHasActiveVariants(Boolean(product.hasActiveVariants));
+    setEditVideo(
+      product.videoUrl
+        ? {
+            url: product.videoUrl,
+            path: product.videoPath || '',
+            provider: product.videoProvider || (product.videoPath ? 'supabase' : 'external'),
+            mimeType: product.videoMimeType || '',
+            size: Number(product.videoSize || 0),
+          }
+        : null
+    );
+    setEditVideoChanged(false);
+    setEditTempVideoPaths([]);
+    const hasLoadedGallery = Array.isArray(product.images) && product.images.length > 0;
+    const seedImgs = hasLoadedGallery
       ? product.images.map((im, i) => ({
           id: im.id || `img-${i}`,
           url: im.image_url || im.url,
@@ -291,12 +351,22 @@ export default function AdminDashboard() {
           publicId: im.public_id || im.publicId || '',
           altText: im.alt_text || im.altText || product.name,
           isPrimary: Boolean(im.is_primary ?? im.isPrimary ?? i === 0),
+          isSynthetic: !/^[0-9a-f-]{36}$/i.test(String(im.id || '')),
         }))
       : product.image
-        ? [{ id: `main-${product.id}`, url: product.image, provider: 'external', publicId: '', altText: product.name, isPrimary: true }]
+        ? [{
+            id: `main-${product.id}`,
+            url: product.image,
+            provider: 'external',
+            publicId: '',
+            altText: product.name,
+            isPrimary: true,
+            isSynthetic: true,
+          }]
         : [];
     setEditImages(seedImgs);
     setEditOriginalImages(seedImgs);
+    setEditImagesLoaded(!backendReady);
     if (backendReady && product.id) {
       try {
         const res = await apiClient.get(`/api/admin/products/${product.id}/images`);
@@ -308,13 +378,126 @@ export default function AdminDashboard() {
             publicId: im.public_id || '',
             altText: im.alt_text || product.name,
             isPrimary: Boolean(im.is_primary ?? i === 0),
+            isSynthetic: false,
           }));
           setEditImages(loaded);
           setEditOriginalImages(loaded);
+          setEditImagesLoaded(true);
         }
       } catch {
-        // Keep seeded preview images
+        // Leave editImagesLoaded false so synthetic preview rows are never POSTed as new DB images
       }
+    }
+  };
+
+  const handleToggleProductActive = async (product, nextActive) => {
+    if (!product?.id || togglingProdId) return;
+    if (!backendReady) {
+      toggleProductActive(product.id, nextActive);
+      return;
+    }
+    setTogglingProdId(product.id);
+    try {
+      const patch = { isActive: Boolean(nextActive) };
+      if (nextActive && product.productStatus === 'Archived') {
+        patch.productStatus = Number(product.stock ?? 0) > 0 ? 'Active' : 'Out of Stock';
+      }
+      const res = await apiClient.patch(`/api/admin/products/${product.id}`, patch);
+      if (!res?.ok || !res.product?.id) {
+        throw new Error(res?.error || (isBn ? 'পণ্যের অবস্থা আপডেট করা যায়নি।' : 'Failed to update product visibility.'));
+      }
+      updateProduct(res.product.id, { ...product, ...res.product });
+      setProdRefreshTick((tick) => tick + 1);
+    } catch (err) {
+      showToast?.(
+        err?.message || (isBn ? 'পণ্যের অবস্থা আপডেট করা যায়নি।' : 'Failed to update product visibility.'),
+        'error'
+      );
+    } finally {
+      setTogglingProdId(null);
+    }
+  };
+
+  const handleConfirmDeleteProduct = async () => {
+    if (deleteProdBusy || !deleteProdTarget?.id) return;
+    const target = deleteProdTarget;
+    if (!backendReady) {
+      deleteProduct(target.id);
+      setDeleteProdTarget(null);
+      return;
+    }
+    setDeleteProdBusy(true);
+    try {
+      const res = await apiClient.delete(`/api/admin/products/${target.id}`);
+      if (!res?.ok) {
+        throw new Error(res?.error || (isBn ? 'পণ্য মুছে ফেলা যায়নি।' : 'Failed to delete product.'));
+      }
+      deleteProduct(target.id);
+      setDeleteProdTarget(null);
+      setProdRefreshTick((tick) => tick + 1);
+    } catch (err) {
+      const errorMsg =
+        err?.message || (isBn ? 'পণ্য মুছে ফেলা যায়নি।' : 'Failed to delete product.');
+      setDeleteProdTarget(null);
+      showToast?.(errorMsg, 'error');
+      if (err?.status === 409 || err?.data?.canArchive) {
+        setArchiveProdTarget(target);
+      }
+    } finally {
+      setDeleteProdBusy(false);
+    }
+  };
+
+  const handleConfirmArchiveProduct = async () => {
+    if (archiveProdBusy || !archiveProdTarget?.id) return;
+    const target = archiveProdTarget;
+    const isArchived = target.productStatus === 'Archived';
+    const nextStatus = isArchived
+      ? Number(target.stock ?? 0) > 0
+        ? 'Active'
+        : 'Out of Stock'
+      : 'Archived';
+    const nextActive = isArchived;
+
+    if (!backendReady) {
+      updateProduct(target.id, { isActive: nextActive, productStatus: nextStatus });
+      setArchiveProdTarget(null);
+      return;
+    }
+
+    setArchiveProdBusy(true);
+    try {
+      const res = await apiClient.patch(`/api/admin/products/${target.id}`, {
+        isActive: nextActive,
+        productStatus: nextStatus,
+      });
+      if (!res?.ok || !res.product?.id) {
+        throw new Error(
+          res?.error ||
+            (isArchived
+              ? isBn ? 'পণ্য পুনরুদ্ধার করা যায়নি।' : 'Failed to restore product.'
+              : isBn ? 'পণ্য আর্কাইভ করা যায়নি।' : 'Failed to archive product.')
+        );
+      }
+      updateProduct(res.product.id, { ...target, ...res.product });
+      setArchiveProdTarget(null);
+      setProdRefreshTick((tick) => tick + 1);
+      showToast?.(
+        isArchived
+          ? isBn ? `"${target.name}" পুনরায় সক্রিয় করা হয়েছে।` : `"${target.name}" restored to catalog.`
+          : isBn ? `"${target.name}" আর্কাইভ করে স্টোরফ্রন্ট থেকে লুকানো হয়েছে।` : `"${target.name}" archived and hidden from storefront.`,
+        'success'
+      );
+    } catch (err) {
+      showToast?.(
+        err?.message ||
+          (isArchived
+            ? isBn ? 'পণ্য পুনরুদ্ধার করা যায়নি।' : 'Failed to restore product.'
+            : isBn ? 'পণ্য আর্কাইভ করা যায়নি।' : 'Failed to archive product.'),
+        'error'
+      );
+    } finally {
+      setArchiveProdBusy(false);
     }
   };
 
@@ -324,7 +507,7 @@ export default function AdminDashboard() {
     try {
       await pendingProdAction.action();
     } catch (err) {
-      showToast?.(err?.message || 'Failed to save product.', 'info');
+      showToast?.(err?.message || (isBn ? 'পণ্য সংরক্ষণ করা যায়নি।' : 'Failed to save product.'), 'error');
     } finally {
       setProdActionBusy(false);
       setPendingProdAction(null);
@@ -335,6 +518,13 @@ export default function AdminDashboard() {
   const activeGroup = ADMIN_GROUPS.find((g) => g.items.some((i) => i.id === activeTab));
 
   const renderVisibilityBadge = (product) => {
+    if (product?.productStatus === 'Archived') {
+      return (
+        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+          {isBn ? 'আর্কাইভড' : 'Archived'}
+        </span>
+      );
+    }
     const { visible, reasons } = visibilityService.getProductVisibilityReason(product, categories, brands);
     if (visible) {
       return (
@@ -344,6 +534,7 @@ export default function AdminDashboard() {
       );
     }
     const labels = reasons.map((r) => {
+      if (r === 'product_archived') return isBn ? 'আর্কাইভড' : 'Archived';
       if (r === 'product_disabled') return isBn ? 'পণ্য বন্ধ' : 'Product Off';
       if (r === 'category_disabled') return isBn ? 'ক্যাটাগরি বন্ধ' : 'Cat Off';
       return isBn ? 'ব্র্যান্ড বন্ধ' : 'Brand Off';
@@ -607,6 +798,7 @@ export default function AdminDashboard() {
                       <option value="in_stock">{isBn ? 'স্টকে আছে' : 'In Stock'}</option>
                       <option value="visible">{isBn ? 'দৃশ্যমান' : 'Visible'}</option>
                       <option value="hidden">{isBn ? 'লুকানো' : 'Hidden'}</option>
+                      <option value="archived">{isBn ? 'আর্কাইভড' : 'Archived'}</option>
                       <option value="low">{isBn ? `কম স্টক (≤${lowStockThreshold})` : `Low Stock (≤${lowStockThreshold})`}</option>
                       <option value="out">{isBn ? 'স্টক শেষ' : 'Out of Stock'}</option>
                     </select>
@@ -646,8 +838,9 @@ export default function AdminDashboard() {
                           : `Save "${newProd.name}" (Price: ৳${newProd.price}, Stock: ${newProd.stock}) to catalog?`,
                         variant: 'primary',
                         action: async () => {
+                          const savedVideoPath = newProdVideo?.path || '';
                           if (backendReady) {
-                            const res = await apiClient.post('/api/admin/products', {
+                            const createPayload = {
                               ...newProd,
                               price: Number(newProd.price),
                               originalPrice: Number(newProd.originalPrice || newProd.price),
@@ -655,10 +848,19 @@ export default function AdminDashboard() {
                               stock: Number(newProd.stock || 0),
                               image: primaryImg?.url || '',
                               images: newProdImages,
-                            });
+                            };
+                            if (newProdVideo?.url) {
+                              createPayload.videoUrl = newProdVideo.url;
+                              createPayload.videoPath = newProdVideo.path || '';
+                              createPayload.videoProvider = newProdVideo.provider || 'supabase';
+                              createPayload.videoMimeType = newProdVideo.mimeType || '';
+                              createPayload.videoSize = Number(newProdVideo.size || 0);
+                            }
+                            const res = await apiClient.post('/api/admin/products', createPayload);
                             if (!res?.ok || !res.product?.id) {
                               throw new Error(res?.error || 'Failed to create product in database.');
                             }
+                            discardTempVideoPaths(newProdTempVideoPaths, savedVideoPath);
                             addProduct(res.product, { authoritative: true });
                             setProdPage(1);
                             setProdRefreshTick((tick) => tick + 1);
@@ -667,10 +869,21 @@ export default function AdminDashboard() {
                               ...newProd,
                               image: primaryImg?.url || '',
                               images: newProdImages,
+                              ...(newProdVideo?.url
+                                ? {
+                                    videoUrl: newProdVideo.url,
+                                    videoPath: newProdVideo.path || '',
+                                    videoProvider: newProdVideo.provider || 'external',
+                                    videoMimeType: newProdVideo.mimeType || '',
+                                    videoSize: Number(newProdVideo.size || 0),
+                                  }
+                                : {}),
                             });
                           }
                           setShowAddForm(false);
                           setNewProdImages([]);
+                          setNewProdVideo(null);
+                          setNewProdTempVideoPaths([]);
                           setNewProd({
                             name: '',
                             brand: 'Apple',
@@ -691,7 +904,7 @@ export default function AdminDashboard() {
                   >
                     <div className="flex items-center justify-between">
                       <h2 className="text-base font-bold">{isBn ? 'নতুন পণ্য যোগ করুন' : 'Add New Product'}</h2>
-                      <button type="button" onClick={() => setShowAddForm(false)} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
+                      <button type="button" onClick={cancelAddForm} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                       <input required placeholder={isBn ? 'পণ্যের নাম *' : 'Product Name *'} value={newProd.name} onChange={(e) => setNewProd({ ...newProd, name: e.target.value })} className="h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0a111f] text-sm" />
@@ -720,17 +933,35 @@ export default function AdminDashboard() {
                       }
                     />
 
-                    <ProductImageUploader
-                      images={newProdImages}
-                      onChange={setNewProdImages}
-                      folder="products"
-                      multiple
-                      backendReady={backendReady}
-                      label={isBn ? 'পণ্যের ছবি আপলোড (একাধিক)' : 'Upload Product Images (Multiple)'}
-                    />
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-[#0a111f]/40 p-4 space-y-5">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {isBn ? 'পণ্যের মিডিয়া' : 'Product Media'}
+                      </p>
+
+                      <ProductImageUploader
+                        images={newProdImages}
+                        onChange={setNewProdImages}
+                        folder="products"
+                        multiple
+                        backendReady={backendReady}
+                        label={isBn ? '১. পণ্যের ছবি (একাধিক)' : '1. Product Images'}
+                      />
+
+                      <div className="border-t border-slate-200 dark:border-slate-800 pt-4">
+                        <ProductVideoUploader
+                          video={newProdVideo}
+                          onChange={setNewProdVideo}
+                          onTempUploaded={(path) => setNewProdTempVideoPaths((prev) => [...prev, path])}
+                          onRemove={() => setNewProdVideo(null)}
+                          posterUrl={newProdImages.find((im) => im.isPrimary)?.url || newProdImages[0]?.url || ''}
+                          backendReady={backendReady}
+                          label={isBn ? '২. পণ্যের ভিডিও (ঐচ্ছিক)' : '2. Product Video (Optional)'}
+                        />
+                      </div>
+                    </div>
 
                     <div className="flex justify-end gap-2">
-                      <button type="button" onClick={() => setShowAddForm(false)} className="btn-premium-outline h-10 px-4 rounded-xl text-xs">{isBn ? 'বাতিল' : 'Cancel'}</button>
+                      <button type="button" onClick={cancelAddForm} className="btn-premium-outline h-10 px-4 rounded-xl text-xs">{isBn ? 'বাতিল' : 'Cancel'}</button>
                       <button type="submit" className="btn-premium-primary h-10 px-5 rounded-xl text-xs">{isBn ? 'পণ্য সংরক্ষণ করুন' : 'Save Product'}</button>
                     </div>
                   </form>
@@ -789,7 +1020,13 @@ export default function AdminDashboard() {
                               <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-400 capitalize">{catName(p.category)}</td>
                               <td className="px-3 py-3 text-center">
                                 <div className="flex flex-col items-center gap-1">
-                                  <ToggleSwitch size="sm" checked={active} disabled={!canManageVisibility} onChange={(val) => toggleProductActive(p.id, val)} label={`Toggle ${p.name}`} />
+                                  <ToggleSwitch
+                                    size="sm"
+                                    checked={active}
+                                    disabled={!canManageVisibility || togglingProdId === p.id}
+                                    onChange={(val) => handleToggleProductActive(p, val)}
+                                    label={`Toggle ${p.name}`}
+                                  />
                                   {renderVisibilityBadge(p)}
                                 </div>
                               </td>
@@ -802,6 +1039,19 @@ export default function AdminDashboard() {
                               </td>
                               <td className="px-5 py-3 text-right whitespace-nowrap">
                                 <button type="button" disabled={!canManageVisibility} onClick={() => openEditProduct(p)} className="p-1.5 text-slate-500 hover:text-[#0b63ce] disabled:opacity-40" title={isBn ? 'সম্পাদনা' : 'Edit'}><Pencil className="w-4 h-4" /></button>
+                                <button
+                                  type="button"
+                                  disabled={!canManageVisibility}
+                                  onClick={() => setArchiveProdTarget(p)}
+                                  className="p-1.5 text-slate-500 hover:text-amber-600 ml-1 disabled:opacity-40"
+                                  title={
+                                    p.productStatus === 'Archived'
+                                      ? isBn ? 'পুনরায় সক্রিয় করুন' : 'Restore Product'
+                                      : isBn ? 'আর্কাইভ করুন' : 'Archive Product'
+                                  }
+                                >
+                                  {p.productStatus === 'Archived' ? <RotateCcw className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                                </button>
                                 <button type="button" disabled={!canManageVisibility} onClick={() => setDeleteProdTarget(p)} className="p-1.5 text-slate-500 hover:text-rose-600 ml-1 disabled:opacity-40" title={isBn ? 'মুছে ফেলুন' : 'Delete'}><Trash2 className="w-4 h-4" /></button>
                               </td>
                             </tr>
@@ -869,7 +1119,7 @@ export default function AdminDashboard() {
 
       {/* Rich Edit Product Modal */}
       {editingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60" onClick={() => { setEditingProduct(null); setEditingOriginalStock(null); }}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60" onClick={() => closeEditModal()}>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -882,14 +1132,19 @@ export default function AdminDashboard() {
                 variant: 'primary',
                 action: async () => {
                   const isDbUuid = (val) => /^[0-9a-f-]{36}$/i.test(String(val || ''));
-                  const removedAllImages = editOriginalImages.length > 0 && editImages.length === 0;
-                  const nextImageUrl = primaryImg?.url || (removedAllImages ? '' : editingProduct.image || '');
+                  const realOriginalImages = editOriginalImages.filter((im) => !im.isSynthetic);
+                  const realEditImages = editImages.filter((im) => !im.isSynthetic);
+                  const removedAllImages =
+                    editImagesLoaded && realOriginalImages.length > 0 && realEditImages.length === 0;
+                  const nextImageUrl =
+                    primaryImg?.url || (removedAllImages ? '' : editingProduct.image || '');
                   const payload = {
                     ...editingProduct,
                     image: nextImageUrl,
                     images: editImages,
                   };
                   if (backendReady) {
+                    const nextStock = Number(payload.stock ?? 0);
                     const patchBody = {
                       name: payload.name,
                       category: payload.category,
@@ -902,75 +1157,103 @@ export default function AdminDashboard() {
                       isActive: payload.isActive !== false,
                       ...extractSectionFlags(payload),
                     };
-                    if (editImages.length > 0 || removedAllImages) {
+                    if (editingProduct.productStatus === 'Archived' && payload.isActive !== false) {
+                      patchBody.productStatus = nextStock > 0 ? 'Active' : 'Out of Stock';
+                    }
+                    if ((editImagesLoaded && realEditImages.length > 0) || removedAllImages) {
                       patchBody.image = nextImageUrl;
                     }
-                    const nextStock = Number(payload.stock ?? 0);
-                    if (editingOriginalStock === null || nextStock !== editingOriginalStock) {
+                    if (
+                      !editingHasActiveVariants &&
+                      editingOriginalStock !== null &&
+                      nextStock !== editingOriginalStock
+                    ) {
                       patchBody.stock = nextStock;
+                    }
+                    if (editVideoChanged) {
+                      if (editVideo?.url) {
+                        patchBody.videoUrl = editVideo.url;
+                        patchBody.videoPath = editVideo.path || '';
+                        patchBody.videoProvider = editVideo.provider || 'supabase';
+                        patchBody.videoMimeType = editVideo.mimeType || '';
+                        patchBody.videoSize = Number(editVideo.size || 0);
+                      } else {
+                        patchBody.videoUrl = '';
+                        patchBody.videoPath = '';
+                        patchBody.videoProvider = '';
+                        patchBody.videoMimeType = '';
+                        patchBody.videoSize = 0;
+                      }
                     }
                     const res = await apiClient.patch(`/api/admin/products/${editingProduct.id}`, patchBody);
                     if (!res?.ok || !res.product?.id) {
                       throw new Error(res?.error || 'Failed to update product in database.');
                     }
+                    discardTempVideoPaths(editTempVideoPaths, editVideoChanged ? editVideo?.path || '' : '');
 
                     const syncErrors = [];
-                    const currentDbIds = new Set(editImages.filter((im) => isDbUuid(im.id)).map((im) => im.id));
+                    if (editImagesLoaded) {
+                      const currentDbIds = new Set(
+                        realEditImages.filter((im) => isDbUuid(im.id)).map((im) => im.id)
+                      );
 
-                    // Delete removed DB gallery images
-                    for (const orig of editOriginalImages) {
-                      if (isDbUuid(orig.id) && !currentDbIds.has(orig.id)) {
-                        try {
-                          const delRes = await apiClient.delete(
-                            `/api/admin/products/${res.product.id}/images/${encodeURIComponent(orig.id)}`
-                          );
-                          if (delRes && delRes.ok === false) {
-                            syncErrors.push(delRes.error || 'Failed to remove an image.');
+                      // Delete removed DB gallery images
+                      for (const orig of realOriginalImages) {
+                        if (isDbUuid(orig.id) && !currentDbIds.has(orig.id)) {
+                          try {
+                            const delRes = await apiClient.delete(
+                              `/api/admin/products/${res.product.id}/images/${encodeURIComponent(orig.id)}`
+                            );
+                            if (delRes && delRes.ok === false) {
+                              syncErrors.push(delRes.error || 'Failed to remove an image.');
+                            }
+                          } catch (err) {
+                            syncErrors.push(err?.message || 'Failed to remove an image.');
                           }
-                        } catch (err) {
-                          syncErrors.push(err?.message || 'Failed to remove an image.');
                         }
                       }
-                    }
 
-                    // Upload/attach newly added gallery images
-                    for (const im of editImages) {
-                      if (im.url && !isDbUuid(im.id)) {
-                        const alreadyExists = editOriginalImages.some((orig) => orig.url === im.url && isDbUuid(orig.id));
-                        if (alreadyExists) continue;
-                        try {
-                          const addRes = await apiClient.post(`/api/admin/products/${res.product.id}/images`, {
-                            url: im.url,
-                            altText: im.altText || payload.name,
-                            provider: im.provider || 'supabase',
-                            publicId: im.publicId || '',
-                            isPrimary: Boolean(im.isPrimary),
-                            mimeType: im.mimeType || '',
-                            fileSize: Number(im.size || 0),
-                          });
-                          if (addRes && addRes.ok === false) {
-                            syncErrors.push(addRes.error || 'Failed to attach a new image.');
+                      // Upload/attach newly added non-synthetic gallery images
+                      for (const im of realEditImages) {
+                        if (im.url && !isDbUuid(im.id)) {
+                          const alreadyExists = realOriginalImages.some(
+                            (orig) => orig.url === im.url && isDbUuid(orig.id)
+                          );
+                          if (alreadyExists) continue;
+                          try {
+                            const addRes = await apiClient.post(`/api/admin/products/${res.product.id}/images`, {
+                              url: im.url,
+                              altText: im.altText || payload.name,
+                              provider: im.provider || 'supabase',
+                              publicId: im.publicId || '',
+                              isPrimary: Boolean(im.isPrimary),
+                              mimeType: im.mimeType || '',
+                              fileSize: Number(im.size || 0),
+                            });
+                            if (addRes && addRes.ok === false) {
+                              syncErrors.push(addRes.error || 'Failed to attach a new image.');
+                            }
+                          } catch (err) {
+                            syncErrors.push(err?.message || 'Failed to attach a new image.');
                           }
-                        } catch (err) {
-                          syncErrors.push(err?.message || 'Failed to attach a new image.');
                         }
                       }
-                    }
 
-                    // Update primary image flag when an existing DB image is newly marked primary
-                    if (primaryImg && isDbUuid(primaryImg.id)) {
-                      const prevOrig = editOriginalImages.find((orig) => orig.id === primaryImg.id);
-                      if (prevOrig && !prevOrig.isPrimary) {
-                        try {
-                          const primRes = await apiClient.patch(
-                            `/api/admin/products/${res.product.id}/images/${encodeURIComponent(primaryImg.id)}/primary`,
-                            {}
-                          );
-                          if (primRes && primRes.ok === false) {
-                            syncErrors.push(primRes.error || 'Failed to update primary image.');
+                      // Update primary image flag when an existing DB image is newly marked primary
+                      if (primaryImg && !primaryImg.isSynthetic && isDbUuid(primaryImg.id)) {
+                        const prevOrig = realOriginalImages.find((orig) => orig.id === primaryImg.id);
+                        if (prevOrig && !prevOrig.isPrimary) {
+                          try {
+                            const primRes = await apiClient.patch(
+                              `/api/admin/products/${res.product.id}/images/${encodeURIComponent(primaryImg.id)}/primary`,
+                              {}
+                            );
+                            if (primRes && primRes.ok === false) {
+                              syncErrors.push(primRes.error || 'Failed to update primary image.');
+                            }
+                          } catch (err) {
+                            syncErrors.push(err?.message || 'Failed to update primary image.');
                           }
-                        } catch (err) {
-                          syncErrors.push(err?.message || 'Failed to update primary image.');
                         }
                       }
                     }
@@ -980,19 +1263,32 @@ export default function AdminDashboard() {
                         isBn
                           ? `পণ্য সংরক্ষিত হয়েছে, তবে কিছু ছবি সিঙ্ক হয়নি: ${syncErrors[0]}`
                           : `Product saved, but image sync reported an error: ${syncErrors[0]}`,
-                        'info'
+                        'error'
                       );
                     }
 
-                    updateProduct(res.product.id, { ...res.product, images: editImages });
+                    updateProduct(res.product.id, {
+                      ...res.product,
+                      hasActiveVariants: editingHasActiveVariants,
+                      ...(editImagesLoaded ? { images: realEditImages } : {}),
+                    });
                     setProdRefreshTick((tick) => tick + 1);
                   } else {
-                    updateProduct(editingProduct.id, payload);
+                    updateProduct(
+                      editingProduct.id,
+                      editVideoChanged
+                        ? {
+                            ...payload,
+                            videoUrl: editVideo?.url || '',
+                            videoPath: editVideo?.path || '',
+                            videoProvider: editVideo?.provider || '',
+                            videoMimeType: editVideo?.mimeType || '',
+                            videoSize: Number(editVideo?.size || 0),
+                          }
+                        : payload
+                    );
                   }
-                  setEditingProduct(null);
-                  setEditingOriginalStock(null);
-                  setEditImages([]);
-                  setEditOriginalImages([]);
+                  closeEditModal({ skipDiscard: true });
                 },
               });
             }}
@@ -1001,12 +1297,19 @@ export default function AdminDashboard() {
           >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold">{isBn ? 'পণ্য সম্পাদনা' : 'Edit Product'}</h2>
-              <button type="button" onClick={() => { setEditingProduct(null); setEditingOriginalStock(null); }} className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-5 h-5" /></button>
+              <button type="button" onClick={() => closeEditModal()} className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-5 h-5" /></button>
             </div>
+            {editingProduct.productStatus === 'Archived' && (
+              <div className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900/60 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-300">
+                {isBn
+                  ? 'এই পণ্যটি আর্কাইভ করা আছে এবং স্টোরফ্রন্ট থেকে লুকানো। পুনরায় প্রকাশ করতে নিচের দৃশ্যমানতা সুইচ চালু করে সংরক্ষণ করুন।'
+                  : 'This product is archived and hidden from the storefront. Turn visibility back on below and save to restore it.'}
+              </div>
+            )}
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-500 mb-1">{isBn ? 'পণ্যের নাম' : 'Product Name'}</label>
-                <input value={editingProduct.name} onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0a111f] text-sm" />
+                <input required minLength={2} value={editingProduct.name} onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0a111f] text-sm" />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1037,7 +1340,19 @@ export default function AdminDashboard() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 mb-1">{isBn ? 'স্টক' : 'Stock'}</label>
-                  <input type="number" min="0" value={editingProduct.stock} onChange={(e) => setEditingProduct({ ...editingProduct, stock: Number(e.target.value) })} className="w-full h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0a111f] text-sm font-mono" />
+                  <input
+                    type="number"
+                    min="0"
+                    disabled={editingHasActiveVariants}
+                    value={editingProduct.stock}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, stock: Number(e.target.value) })}
+                    className="w-full h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0a111f] text-sm font-mono disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                  {editingHasActiveVariants && (
+                    <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1 leading-tight">
+                      {isBn ? 'ভেরিয়েন্ট ইনভেন্টরি থেকে স্টক পরিবর্তন করুন' : 'Managed via Variant Inventory'}
+                    </p>
+                  )}
                 </div>
               </div>
               <HomepageSectionTagSelector
@@ -1060,14 +1375,39 @@ export default function AdminDashboard() {
                 <textarea rows={3} value={editingProduct.description || ''} onChange={(e) => setEditingProduct({ ...editingProduct, description: e.target.value })} className="w-full p-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0a111f] text-xs" />
               </div>
 
-              <ProductImageUploader
-                images={editImages}
-                onChange={setEditImages}
-                folder="products"
-                multiple
-                backendReady={backendReady}
-                label={isBn ? 'পণ্যের ছবি ব্যবস্থাপনা' : 'Manage Product Images'}
-              />
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-[#0a111f]/40 p-4 space-y-5">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {isBn ? 'পণ্যের মিডিয়া' : 'Product Media'}
+                </p>
+
+                <ProductImageUploader
+                  images={editImages}
+                  onChange={setEditImages}
+                  folder="products"
+                  multiple
+                  backendReady={backendReady}
+                  label={isBn ? '১. পণ্যের ছবি ব্যবস্থাপনা' : '1. Product Images'}
+                />
+
+                <div className="border-t border-slate-200 dark:border-slate-800 pt-4">
+                  <ProductVideoUploader
+                    video={editVideo}
+                    productId={editingProduct.id}
+                    posterUrl={editImages.find((im) => im.isPrimary)?.url || editImages[0]?.url || editingProduct.image || ''}
+                    backendReady={backendReady}
+                    onTempUploaded={(path) => setEditTempVideoPaths((prev) => [...prev, path])}
+                    onChange={(nextVideo) => {
+                      setEditVideo(nextVideo);
+                      setEditVideoChanged(true);
+                    }}
+                    onRemove={() => {
+                      setEditVideo(null);
+                      setEditVideoChanged(true);
+                    }}
+                    label={isBn ? '২. পণ্যের ভিডিও (ঐচ্ছিক)' : '2. Product Video (Optional)'}
+                  />
+                </div>
+              </div>
 
               <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0a111f] px-3.5 py-2.5">
                 <div>
@@ -1080,7 +1420,7 @@ export default function AdminDashboard() {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setEditingProduct(null)} className="btn-premium-outline h-10 px-4 rounded-xl text-xs">{isBn ? 'বাতিল' : 'Cancel'}</button>
+              <button type="button" onClick={() => closeEditModal()} className="btn-premium-outline h-10 px-4 rounded-xl text-xs">{isBn ? 'বাতিল' : 'Cancel'}</button>
               <button type="submit" className="btn-premium-primary h-10 px-5 rounded-xl text-xs">{isBn ? 'পরিবর্তন সংরক্ষণ করুন' : 'Save Changes'}</button>
             </div>
           </form>
@@ -1090,21 +1430,47 @@ export default function AdminDashboard() {
       <ConfirmDialog
         open={Boolean(deleteProdTarget)}
         variant="danger"
+        busy={deleteProdBusy}
         title={isBn ? 'পণ্য মুছে ফেলবেন?' : 'Delete Product?'}
         message={
           isBn
-            ? `"${deleteProdTarget?.name}" ক্যাটালগ থেকে স্থায়ীভাবে মুছে ফেলবেন? পরে ফিরিয়ে আনতে চাইলে দৃশ্যমানতা বন্ধ রাখুন।`
-            : `Permanently delete "${deleteProdTarget?.name}" from the catalog? Consider disabling visibility instead if you may restore it later.`
+            ? `"${deleteProdTarget?.name}" ক্যাটালগ থেকে স্থায়ীভাবে মুছে ফেলবেন? ইনভেন্টরি ইতিহাস থাকলে মুছে ফেলার বদলে আর্কাইভ করতে হবে।`
+            : `Permanently delete "${deleteProdTarget?.name}" from the catalog? Products with inventory history cannot be deleted and should be archived instead.`
         }
         confirmLabel={isBn ? 'মুছে ফেলুন' : 'Delete Product'}
-        onCancel={() => setDeleteProdTarget(null)}
-        onConfirm={() => {
-          if (backendReady && deleteProdTarget?.id) {
-            apiClient.delete(`/api/admin/products/${deleteProdTarget.id}`).catch(() => {});
-          }
-          deleteProduct(deleteProdTarget.id);
-          setDeleteProdTarget(null);
+        onCancel={() => {
+          if (!deleteProdBusy) setDeleteProdTarget(null);
         }}
+        onConfirm={handleConfirmDeleteProduct}
+      />
+
+      <ConfirmDialog
+        open={Boolean(archiveProdTarget)}
+        variant={archiveProdTarget?.productStatus === 'Archived' ? 'primary' : 'warning'}
+        busy={archiveProdBusy}
+        title={
+          archiveProdTarget?.productStatus === 'Archived'
+            ? isBn ? 'পণ্য পুনরায় সক্রিয় করবেন?' : 'Restore Product?'
+            : isBn ? 'পণ্য আর্কাইভ করবেন?' : 'Archive Product?'
+        }
+        message={
+          archiveProdTarget?.productStatus === 'Archived'
+            ? isBn
+              ? `"${archiveProdTarget?.name}" পুনরায় ক্যাটালগ ও স্টোরফ্রন্টে প্রকাশ করা হবে।`
+              : `Restore "${archiveProdTarget?.name}" so it can appear on the storefront again (based on stock, category, and brand visibility)?`
+            : isBn
+              ? `"${archiveProdTarget?.name}" স্টোরফ্রন্ট ও রিসেলার ক্যাটালগ থেকে লুকানো হবে। সকল অর্ডার ও ইনভেন্টরি রেকর্ড সংরক্ষিত থাকবে।`
+              : `Archive "${archiveProdTarget?.name}" to hide it from the storefront and reseller catalog while preserving all inventory transactions, order history, and audit records.`
+        }
+        confirmLabel={
+          archiveProdTarget?.productStatus === 'Archived'
+            ? isBn ? 'পুনরায় সক্রিয় করুন' : 'Restore Product'
+            : isBn ? 'আর্কাইভ করুন' : 'Archive Product'
+        }
+        onCancel={() => {
+          if (!archiveProdBusy) setArchiveProdTarget(null);
+        }}
+        onConfirm={handleConfirmArchiveProduct}
       />
 
       <ConfirmDialog

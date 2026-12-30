@@ -23,6 +23,8 @@ import {
   productImageAttachSchema,
   productPatchSchema,
   productUpsertSchema,
+  productVideoDiscardSchema,
+  productVideoUploadRequestSchema,
   resellerProductAssignSchema,
   storeFaqCreateSchema,
   storeFaqPatchSchema,
@@ -48,7 +50,15 @@ import {
 } from '../mappers.ts';
 import { isPermissionDeniedError, isSchemaMissingError } from '../supabase.ts';
 import { logAdminAction } from '../audit.ts';
-import { deleteStoredImage, handleAdminImageUpload, resolveProfileMediaUrls } from '../upload.ts';
+import {
+  createProductVideoUploadTarget,
+  deleteStoredImage,
+  deleteStoredProductVideoIfUnreferenced,
+  handleAdminImageUpload,
+  isValidProductVideoPath,
+  isValidSupabaseVideoUrl,
+  resolveProfileMediaUrls,
+} from '../upload.ts';
 
 export const adminRouter = Router();
 
@@ -178,6 +188,184 @@ adminRouter.post('/uploads', async (req, res) => {
   }
 });
 
+// ---- SECURE ADMIN PRODUCT VIDEO SIGNED UPLOAD (Supabase Storage `product-videos`, 25 MB, MP4/WebM) ----
+adminRouter.post('/products/video-upload-url', async (req, res) => {
+  const parsed = productVideoUploadRequestSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  }
+
+  try {
+    const target = await createProductVideoUploadTarget(req.auth!.client, {
+      mimeType: parsed.data.mimeType,
+      fileSize: parsed.data.fileSize,
+      productId: parsed.data.productId,
+    });
+    await logAdminAction(
+      req,
+      'create_product_video_upload_url',
+      target.path,
+      `Created signed upload target for product video (${target.mimeType}, ${Math.round(parsed.data.fileSize / 1024)} KB)`,
+      { productId: parsed.data.productId || null, mimeType: target.mimeType, fileSize: parsed.data.fileSize },
+      'product_video',
+      target.path
+    );
+    return res.status(201).json({ ok: true, upload: target });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to prepare video upload.';
+    const lower = message.toLowerCase();
+    const status = lower.includes('permission') || lower.includes('denied')
+      ? 403
+      : lower.includes('bucket') && lower.includes('018')
+      ? 503
+      : 400;
+    return res.status(status).json({ ok: false, error: message });
+  }
+});
+
+adminRouter.delete('/products/video-object', async (req, res) => {
+  const rawPath = String(req.query.path || req.body?.videoPath || '').trim();
+  const parsed = productVideoDiscardSchema.safeParse({ videoPath: rawPath });
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: formatZodError(parsed.error) });
+  }
+  if (!isValidProductVideoPath(parsed.data.videoPath)) {
+    return res.status(400).json({ ok: false, error: 'Invalid product video storage path.' });
+  }
+
+  // Never pass excludeProductId here so this endpoint can ONLY remove unattached draft uploads
+  const result = await deleteStoredProductVideoIfUnreferenced(
+    req.auth!.client,
+    'supabase',
+    parsed.data.videoPath
+  );
+  if (result.reason === 'still_referenced') {
+    return res.status(409).json({ ok: false, error: 'Video is currently attached to a product and cannot be removed directly.' });
+  }
+  if (result.reason === 'reference_check_failed') {
+    return res.status(500).json({ ok: false, error: 'Failed to verify video references before deletion.' });
+  }
+  return res.json({ ok: true, deleted: result.deleted });
+});
+
+function normalizeAndValidateVideoPatch(input: {
+  videoUrl?: string;
+  videoPath?: string;
+  videoProvider?: '' | 'supabase' | 'cloudinary' | 'external';
+  videoMimeType?: '' | 'video/mp4' | 'video/webm';
+  videoSize?: number;
+}): { ok: true; columns: Record<string, unknown> } | { ok: false; error: string } {
+  const url = String(input.videoUrl ?? '').trim();
+  if (!url) {
+    return {
+      ok: true,
+      columns: {
+        video_url: '',
+        video_path: '',
+        video_provider: '',
+        video_mime_type: '',
+        video_size: 0,
+      },
+    };
+  }
+
+  const provider = input.videoProvider || (input.videoPath ? 'supabase' : 'external');
+  if (provider === 'supabase') {
+    const videoPath = String(input.videoPath || '').trim();
+    if (!isValidProductVideoPath(videoPath)) {
+      return { ok: false, error: 'Invalid product video storage path.' };
+    }
+    if (!isValidSupabaseVideoUrl(url, videoPath)) {
+      return { ok: false, error: 'Video URL does not match the Supabase product-videos storage path.' };
+    }
+    return {
+      ok: true,
+      columns: {
+        video_url: url,
+        video_path: videoPath,
+        video_provider: 'supabase',
+        video_mime_type: input.videoMimeType || '',
+        video_size: Math.max(0, Math.floor(Number(input.videoSize || 0))),
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    columns: {
+      video_url: url,
+      video_path: '',
+      video_provider: provider,
+      video_mime_type: input.videoMimeType || '',
+      video_size: Math.max(0, Math.floor(Number(input.videoSize || 0))),
+    },
+  };
+}
+
+const PRODUCT_SECTION_FLAG_MAP: ReadonlyArray<readonly [string, string]> = [
+  ['is_flash_sale', 'special_offers'],
+  ['is_trending', 'trending_products'],
+  ['is_new_arrival', 'new_arrivals'],
+  ['is_best_selling', 'best_selling'],
+  ['is_featured', 'featured_products'],
+];
+
+function buildHomepageSectionsFromFlags(flags: Record<string, unknown>): string[] {
+  const sections: string[] = [];
+  for (const [col, sectionId] of PRODUCT_SECTION_FLAG_MAP) {
+    if (Boolean(flags[col])) sections.push(sectionId);
+  }
+  return sections;
+}
+
+function classifyProductDbError(
+  error: { code?: string; message?: string; details?: string; hint?: string } | null | undefined,
+  fallbackMessage = 'Database operation failed.'
+): { status: number; message: string } {
+  if (!error) return { status: 500, message: fallbackMessage };
+  if (isSchemaMissingError(error)) {
+    return { status: 503, message: 'Products database schema is missing a required table or column.' };
+  }
+  if (isPermissionDeniedError(error)) {
+    return { status: 403, message: error.message || 'Permission denied for table products.' };
+  }
+  const code = String(error.code || '');
+  if (code === 'PGRST116') {
+    return { status: 404, message: 'Product not found.' };
+  }
+  if (code === '23505') {
+    return { status: 409, message: error.message || 'A product with the same unique identifier already exists.' };
+  }
+  if (code === '23503') {
+    return { status: 409, message: error.message || 'Product cannot be modified because it is referenced by other records.' };
+  }
+  if (code === '23514' || code === '22P02') {
+    return { status: 400, message: error.message || 'Invalid product data.' };
+  }
+  return { status: 500, message: error.message || fallbackMessage };
+}
+
+function classifyInventoryRpcError(
+  error: { code?: string; message?: string } | null | undefined
+): { status: number; message: string } {
+  if (!error) return { status: 400, message: 'Stock adjustment failed.' };
+  if (isSchemaMissingError(error)) {
+    return { status: 503, message: 'Inventory RPC is unavailable. Check database migrations.' };
+  }
+  const msg = String(error.message || '').trim();
+  const lower = msg.toLowerCase();
+  if (isPermissionDeniedError(error) || lower.includes('permission denied')) {
+    return { status: 403, message: msg || 'Permission denied: authenticated administrator access required.' };
+  }
+  if (lower.includes('product not found') || lower.includes('variant not found')) {
+    return { status: 404, message: msg };
+  }
+  if (lower.includes('active variants')) {
+    return { status: 409, message: msg };
+  }
+  return { status: 400, message: msg || 'Stock adjustment failed.' };
+}
+
 // ---- PRODUCTS (With Server-Side Pagination — 10 per page default) ----
 adminRouter.get('/products', async (req, res) => {
   const hasPaging = req.query.page !== undefined || req.query.pageSize !== undefined;
@@ -196,8 +384,9 @@ adminRouter.get('/products', async (req, res) => {
   if (search) {
     query = query.or(`name.ilike.%${search}%,brand_name.ilike.%${search}%,sku.ilike.%${search}%,category_slug.ilike.%${search}%`);
   }
-  if (filter === 'visible') query = query.eq('is_active', true);
+  if (filter === 'visible') query = query.eq('is_active', true).neq('product_status', 'Archived');
   if (filter === 'hidden') query = query.eq('is_active', false);
+  if (filter === 'archived') query = query.eq('product_status', 'Archived');
   if (filter === 'in_stock') query = query.gt('stock_quantity', 0);
   if (filter === 'low') query = query.gt('stock_quantity', 0).lte('stock_quantity', lowStockThreshold);
   if (filter === 'out') query = query.lte('stock_quantity', 0);
@@ -233,6 +422,23 @@ adminRouter.get('/products', async (req, res) => {
     });
   }
 
+  const productIds = (data || []).map((row) => String(row.id)).filter(Boolean);
+  const activeVariantCounts = new Map<string, number>();
+  if (productIds.length > 0) {
+    const { data: variantRows, error: variantErr } = await req.auth!.client
+      .from('product_variants')
+      .select('product_id')
+      .in('product_id', productIds)
+      .eq('is_active', true);
+    if (!variantErr && Array.isArray(variantRows)) {
+      for (const vr of variantRows) {
+        const pid = String(vr.product_id || '');
+        if (!pid) continue;
+        activeVariantCounts.set(pid, (activeVariantCounts.get(pid) || 0) + 1);
+      }
+    }
+  }
+
   const total = count ?? (data || []).length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const products = (data || []).map((row) => {
@@ -240,7 +446,13 @@ adminRouter.get('/products', async (req, res) => {
     const images = Array.isArray(row.product_images)
       ? [...row.product_images].sort((a, b) => Number(a.display_order || 0) - Number(b.display_order || 0))
       : [];
-    return { ...mapped, images };
+    const activeVariantCount = activeVariantCounts.get(String(row.id)) || 0;
+    return {
+      ...mapped,
+      images,
+      activeVariantCount,
+      hasActiveVariants: activeVariantCount > 0,
+    };
   });
 
   return res.json({
@@ -292,10 +504,37 @@ adminRouter.post('/products', async (req, res) => {
     is_new_arrival: Boolean(p.newArrival),
     is_best_selling: Boolean(p.bestSelling),
     is_flash_sale: Boolean(p.flashSale),
+    homepage_sections: buildHomepageSectionsFromFlags({
+      is_flash_sale: Boolean(p.flashSale),
+      is_trending: Boolean(p.trending),
+      is_new_arrival: Boolean(p.newArrival),
+      is_best_selling: Boolean(p.bestSelling),
+      is_featured: Boolean(p.featured),
+    }),
     online_exclusive: Boolean(p.onlineExclusive),
     is_preorder: Boolean(p.preOrder),
     product_status: p.stock > 0 ? 'Active' : 'Out of Stock',
   };
+
+  if (
+    p.videoUrl !== undefined ||
+    p.videoPath !== undefined ||
+    p.videoProvider !== undefined ||
+    p.videoMimeType !== undefined ||
+    p.videoSize !== undefined
+  ) {
+    const validatedVideo = normalizeAndValidateVideoPatch({
+      videoUrl: p.videoUrl,
+      videoPath: p.videoPath,
+      videoProvider: p.videoProvider,
+      videoMimeType: p.videoMimeType,
+      videoSize: p.videoSize,
+    });
+    if (!validatedVideo.ok) {
+      return res.status(400).json({ ok: false, error: validatedVideo.error });
+    }
+    Object.assign(insertPayload, validatedVideo.columns);
+  }
 
   const { data, error } = await req.auth!.client
     .from('products')
@@ -304,7 +543,8 @@ adminRouter.post('/products', async (req, res) => {
     .single();
 
   if (error) {
-    return res.status(isSchemaMissingError(error) ? 503 : 400).json({ ok: false, error: error.message });
+    const mappedErr = classifyProductDbError(error, 'Failed to create product.');
+    return res.status(mappedErr.status).json({ ok: false, error: mappedErr.message });
   }
 
   // Attach uploaded gallery images if provided in request
@@ -369,7 +609,8 @@ adminRouter.patch('/products/:id', async (req, res) => {
     .eq('id', id)
     .maybeSingle();
   if (fetchErr) {
-    return res.status(isSchemaMissingError(fetchErr) ? 503 : 500).json({ ok: false, error: 'Failed to load product.' });
+    const mappedErr = classifyProductDbError(fetchErr, 'Failed to load product.');
+    return res.status(mappedErr.status).json({ ok: false, error: mappedErr.message });
   }
   if (!existing) {
     return res.status(404).json({ ok: false, error: 'Product not found.' });
@@ -409,6 +650,54 @@ adminRouter.patch('/products/:id', async (req, res) => {
   if (p.onlineExclusive !== undefined) patch.online_exclusive = p.onlineExclusive;
   if (p.preOrder !== undefined) patch.is_preorder = p.preOrder;
 
+  const videoFieldsTouched =
+    p.videoUrl !== undefined ||
+    p.videoPath !== undefined ||
+    p.videoProvider !== undefined ||
+    p.videoMimeType !== undefined ||
+    p.videoSize !== undefined;
+  let nextVideoPathForCleanupCheck: string | null = null;
+  if (videoFieldsTouched) {
+    const validatedVideo = normalizeAndValidateVideoPatch({
+      videoUrl: p.videoUrl !== undefined ? p.videoUrl : existing.video_url,
+      videoPath: p.videoPath !== undefined ? p.videoPath : p.videoUrl === '' ? '' : existing.video_path,
+      videoProvider:
+        p.videoProvider !== undefined
+          ? p.videoProvider
+          : p.videoUrl === ''
+          ? ''
+          : (existing.video_provider as '' | 'supabase' | 'cloudinary' | 'external') || '',
+      videoMimeType:
+        p.videoMimeType !== undefined
+          ? p.videoMimeType
+          : p.videoUrl === ''
+          ? ''
+          : (existing.video_mime_type as '' | 'video/mp4' | 'video/webm') || '',
+      videoSize: p.videoSize !== undefined ? p.videoSize : p.videoUrl === '' ? 0 : Number(existing.video_size || 0),
+    });
+    if (!validatedVideo.ok) {
+      return res.status(400).json({ ok: false, error: validatedVideo.error });
+    }
+    Object.assign(patch, validatedVideo.columns);
+    nextVideoPathForCleanupCheck = String(validatedVideo.columns.video_path || '');
+  }
+
+  const sectionFlagsTouched =
+    p.featured !== undefined ||
+    p.trending !== undefined ||
+    p.newArrival !== undefined ||
+    p.bestSelling !== undefined ||
+    p.flashSale !== undefined;
+  if (sectionFlagsTouched) {
+    patch.homepage_sections = buildHomepageSectionsFromFlags({
+      is_flash_sale: p.flashSale !== undefined ? p.flashSale : existing.is_flash_sale,
+      is_trending: p.trending !== undefined ? p.trending : existing.is_trending,
+      is_new_arrival: p.newArrival !== undefined ? p.newArrival : existing.is_new_arrival,
+      is_best_selling: p.bestSelling !== undefined ? p.bestSelling : existing.is_best_selling,
+      is_featured: p.featured !== undefined ? p.featured : existing.is_featured,
+    });
+  }
+
   if (p.price !== undefined || p.originalPrice !== undefined) {
     const nextPrice = p.price !== undefined ? p.price : Number(existing.price || 0);
     const nextOriginalPrice =
@@ -419,9 +708,10 @@ adminRouter.patch('/products/:id', async (req, res) => {
         : 0;
   }
 
-  // Route stock changes through audited adjust_inventory_atomic RPC so variant
+  // Route actual stock changes through audited adjust_inventory_atomic RPC so variant
   // synchronization and inventory_transactions history are never bypassed.
-  const hasStockEdit = p.stock !== undefined;
+  const currentStock = Number(existing.stock_quantity ?? 0);
+  const hasStockEdit = p.stock !== undefined && Number(p.stock) !== currentStock;
   if (hasStockEdit) {
     const reason = (p.stockReason || 'Updated via product editor').trim().slice(0, 300);
     const { error: stockErr } = await req.auth!.client.rpc('adjust_inventory_atomic', {
@@ -431,19 +721,57 @@ adminRouter.patch('/products/:id', async (req, res) => {
       p_reason: reason,
     });
     if (stockErr) {
-      return res.status(400).json({ ok: false, error: stockErr.message || 'Stock adjustment failed.' });
+      console.error('[TechVault Admin Products] Stock RPC failed:', {
+        productId: id,
+        code: stockErr.code,
+        message: stockErr.message,
+      });
+      const mappedErr = classifyInventoryRpcError(stockErr);
+      return res.status(mappedErr.status).json({
+        ok: false,
+        ...(mappedErr.status === 409 ? { code: 'ACTIVE_VARIANTS_STOCK_CONFLICT' } : {}),
+        error: mappedErr.message,
+      });
     }
   }
 
   let data = existing;
   if (Object.keys(patch).length > 0) {
     const updateRes = await req.auth!.client.from('products').update(patch).eq('id', id).select('*').single();
-    if (updateRes.error) return res.status(400).json({ ok: false, error: updateRes.error.message });
+    if (updateRes.error) {
+      console.error('[TechVault Admin Products] Failed to update product:', {
+        productId: id,
+        code: updateRes.error.code,
+        message: updateRes.error.message,
+        details: updateRes.error.details,
+        hint: updateRes.error.hint,
+      });
+      const mappedErr = classifyProductDbError(updateRes.error, 'Failed to update product.');
+      return res.status(mappedErr.status).json({ ok: false, error: mappedErr.message });
+    }
     data = updateRes.data;
   } else if (hasStockEdit) {
     const refetchRes = await req.auth!.client.from('products').select('*').eq('id', id).single();
-    if (refetchRes.error) return res.status(404).json({ ok: false, error: refetchRes.error.message });
+    if (refetchRes.error) {
+      const mappedErr = classifyProductDbError(refetchRes.error, 'Failed to reload updated product.');
+      return res.status(mappedErr.status).json({ ok: false, error: mappedErr.message });
+    }
     data = refetchRes.data;
+  }
+
+  // Safely clean up replaced/removed Supabase video object only after DB update commits
+  if (
+    videoFieldsTouched &&
+    existing.video_path &&
+    nextVideoPathForCleanupCheck !== null &&
+    existing.video_path !== nextVideoPathForCleanupCheck
+  ) {
+    await deleteStoredProductVideoIfUnreferenced(
+      req.auth!.client,
+      existing.video_provider || 'supabase',
+      existing.video_path,
+      id
+    );
   }
 
   const changedFields = [...Object.keys(patch), ...(hasStockEdit ? ['stock_quantity'] : [])];
@@ -781,16 +1109,72 @@ adminRouter.get('/inventory/history', async (req, res) => {
 
 adminRouter.delete('/products/:id', async (req, res) => {
   const id = String(req.params.id || '').trim();
-  const { data: existing } = await req.auth!.client
+  if (!id) {
+    return res.status(400).json({ ok: false, error: 'Product ID is required.' });
+  }
+
+  let { data: existing, error: fetchErr } = await req.auth!.client
     .from('products')
-    .select('id, name, product_images(provider, public_id)')
+    .select('id, name, product_status, video_path, video_provider, product_images(provider, public_id)')
     .eq('id', id)
     .maybeSingle();
 
-  const { error } = await req.auth!.client.from('products').delete().eq('id', id);
-  if (error) return res.status(400).json({ ok: false, error: error.message });
+  if (fetchErr && isSchemaMissingError(fetchErr)) {
+    const fallbackRes = await req.auth!.client
+      .from('products')
+      .select('id, name, product_status, product_images(provider, public_id)')
+      .eq('id', id)
+      .maybeSingle();
+    existing = fallbackRes.data
+      ? { ...fallbackRes.data, video_path: '', video_provider: '' }
+      : null;
+    fetchErr = fallbackRes.error;
+  }
 
-  if (existing && Array.isArray(existing.product_images)) {
+  if (fetchErr) {
+    console.error('[TechVault Admin Products] Failed to load product before delete:', {
+      productId: id,
+      code: fetchErr.code,
+      message: fetchErr.message,
+      details: fetchErr.details,
+      hint: fetchErr.hint,
+    });
+    const mappedErr = classifyProductDbError(fetchErr, 'Failed to load product.');
+    return res.status(mappedErr.status).json({ ok: false, error: mappedErr.message });
+  }
+  if (!existing) {
+    return res.status(404).json({ ok: false, error: 'Product not found.' });
+  }
+
+  const { error } = await req.auth!.client.from('products').delete().eq('id', id);
+  if (error) {
+    console.error('[TechVault Admin Products] Failed to delete product:', {
+      productId: id,
+      code: error.code,
+      message: error.message,
+      details: error.details,
+      hint: error.hint,
+    });
+    if (String(error.code || '') === '23503') {
+      return res.status(409).json({
+        ok: false,
+        code: 'PRODUCT_HAS_INVENTORY_HISTORY',
+        canArchive: true,
+        error:
+          'This product cannot be deleted because it has inventory transaction history. Archive it instead to hide it from the storefront while preserving inventory and order records.',
+      });
+    }
+    if (isPermissionDeniedError(error)) {
+      return res.status(403).json({
+        ok: false,
+        error: error.message || 'Permission denied while deleting product.',
+      });
+    }
+    const mappedErr = classifyProductDbError(error, 'Failed to delete product.');
+    return res.status(mappedErr.status).json({ ok: false, error: mappedErr.message });
+  }
+
+  if (Array.isArray(existing.product_images)) {
     for (const img of existing.product_images) {
       if (img.public_id) {
         await deleteStoredImage(req.auth!.client, img.provider, img.public_id);
@@ -798,11 +1182,20 @@ adminRouter.delete('/products/:id', async (req, res) => {
     }
   }
 
+  if (existing.video_path) {
+    await deleteStoredProductVideoIfUnreferenced(
+      req.auth!.client,
+      existing.video_provider || 'supabase',
+      existing.video_path,
+      id
+    );
+  }
+
   await logAdminAction(
     req,
     'delete_product',
-    existing?.name || id,
-    `Deleted product "${existing?.name || id}"`,
+    existing.name || id,
+    `Deleted product "${existing.name || id}"`,
     { productId: id },
     'product',
     id

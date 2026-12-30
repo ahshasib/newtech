@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -15,6 +15,11 @@ import {
   Sun,
   Moon,
   Languages,
+  Truck,
+  Sparkles,
+  ShieldCheck,
+  CreditCard,
+  MapPin,
 } from 'lucide-react';
 import { ANNOUNCEMENTS } from '../../data/banners.js';
 import { QUICK_ACCESS_LINKS } from '../../data/categories.js';
@@ -34,7 +39,6 @@ export default function Header() {
   const { isDark, toggleTheme } = useTheme();
   const { lang, isBn, toggleLang, t, catName } = useLanguage();
   const navigate = useNavigate();
-  const [announceIdx, setAnnounceIdx] = useState(0);
   const [query, setQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -45,12 +49,46 @@ export default function Header() {
   const navAreaRef = useRef(null);
   const closeTimerRef = useRef(null);
 
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setAnnounceIdx((prev) => (prev + 1) % ANNOUNCEMENTS.length);
-    }, 4500);
-    return () => window.clearInterval(id);
-  }, []);
+  const hasActiveDiscounts = useMemo(
+    () => products.some((p) => Number(p.discount) > 0),
+    [products]
+  );
+  const hasExclusiveItems = useMemo(
+    () => products.some((p) => Boolean(p.onlineExclusive)),
+    [products]
+  );
+
+  const marqueeItems = useMemo(() => {
+    const list = [];
+    const customAnnouncement = typeof siteSettings?.announcement === 'string' ? siteSettings.announcement.trim() : '';
+    if (customAnnouncement && customAnnouncement !== ANNOUNCEMENTS[0]) {
+      list.push({ id: 'custom', icon: Sparkles, text: customAnnouncement });
+    }
+    if (isBn) {
+      list.push({ id: 'free-delivery', icon: Truck, text: '৳৫,০০০+ অর্ডারে ফ্রি ডেলিভারি' });
+      list.push({ id: 'dhaka', icon: MapPin, text: 'ঢাকার ভেতরে এক্সপ্রেস ডেলিভারি সুবিধা' });
+      if (hasActiveDiscounts) {
+        list.push({ id: 'offers', icon: Tag, text: 'এখন বিশেষ অফার চলছে' });
+      }
+      if (hasExclusiveItems) {
+        list.push({ id: 'exclusive', icon: Sparkles, text: 'টেকভল্ট গ্রাহকদের জন্য এক্সক্লুসিভ ডিল' });
+      }
+      list.push({ id: 'emi', icon: CreditCard, text: '২০+ ব্যাংকে ১২ মাস পর্যন্ত ০% ইএমআই' });
+      list.push({ id: 'warranty', icon: ShieldCheck, text: 'অফিশিয়াল ওয়ারেন্টি ও ৭ দিনের রিপ্লেসমেন্ট সুবিধা' });
+    } else {
+      list.push({ id: 'free-delivery', icon: Truck, text: 'Free Delivery on Orders Above ৳5,000' });
+      list.push({ id: 'dhaka', icon: MapPin, text: 'Inside Dhaka Express Delivery Available' });
+      if (hasActiveDiscounts) {
+        list.push({ id: 'offers', icon: Tag, text: 'Special Offers Available Now' });
+      }
+      if (hasExclusiveItems) {
+        list.push({ id: 'exclusive', icon: Sparkles, text: 'Exclusive Deals for TechVault Customers' });
+      }
+      list.push({ id: 'emi', icon: CreditCard, text: '0% EMI Up to 12 Months on 20+ Partner Banks' });
+      list.push({ id: 'warranty', icon: ShieldCheck, text: 'Official Warranty Support & 7-Day Replacement' });
+    }
+    return list;
+  }, [isBn, hasActiveDiscounts, hasExclusiveItems, siteSettings?.announcement]);
 
   useEffect(() => {
     function handleOutside(e) {
@@ -139,19 +177,55 @@ export default function Header() {
 
   return (
     <>
-      {/* Top Announcement Bar */}
-      <div className="bg-[#0f172a] dark:bg-[#040812] text-slate-100 text-xs border-b border-slate-800/70">
-        <div className="max-w-[1380px] mx-auto px-4 h-9 flex items-center justify-between gap-4">
-          <div className="hidden md:flex items-center gap-1.5 text-slate-300 whitespace-nowrap shrink-0">
-            <PhoneCall className="w-3.5 h-3.5" />
+      {/* Top Announcement Marquee Bar */}
+      <div className="bg-gradient-to-r from-[#0b5cc4] via-[#146ce0] to-[#0ea5e9] dark:from-[#0b5cc4] dark:via-[#146ce0] dark:to-[#0284c7] text-white text-xs border-b border-sky-200/35 dark:border-sky-300/25">
+        <div className="max-w-[1380px] mx-auto px-2 sm:px-4 h-9 flex items-center justify-between gap-3 sm:gap-4">
+          <div className="hidden md:flex items-center gap-1.5 text-white/95 whitespace-nowrap shrink-0">
+            <PhoneCall className="w-3.5 h-3.5 text-sky-100" aria-hidden="true" />
             <span className="font-tabular">{isBn ? 'হটলাইন: ০৯৬৩৮-২২৪৪৬৬' : 'Hotline: 09638-224466'}</span>
           </div>
-          <p className="flex-1 text-center truncate font-medium tracking-wide">
-            {isBn ? t('announce.text') : ANNOUNCEMENTS[announceIdx]}
-          </p>
-          <div className="hidden md:flex items-center gap-4 text-slate-300 whitespace-nowrap shrink-0">
-            <Link to={accountHref} className="hover:text-white flex items-center gap-1 transition-colors">
-              <User className="w-3.5 h-3.5" />
+
+          <div
+            className="tv-marquee-viewport flex-1 min-w-0 h-full flex items-center"
+            aria-label={isBn ? 'ঘোষণা' : 'Store announcements'}
+          >
+            <div className="tv-marquee-track">
+              <div className="flex items-center gap-8 pr-8 shrink-0">
+                {marqueeItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <span
+                      key={item.id}
+                      className="inline-flex items-center gap-2 whitespace-nowrap text-[11.5px] sm:text-xs font-medium tracking-[0.015em] text-white"
+                    >
+                      <Icon className="w-3.5 h-3.5 text-sky-100 shrink-0" strokeWidth={2} aria-hidden="true" />
+                      <span>{item.text}</span>
+                      <span aria-hidden="true" className="ml-6 w-1 h-1 rounded-full bg-white/55 shrink-0" />
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="tv-marquee-clone flex items-center gap-8 pr-8 shrink-0" aria-hidden="true">
+                {marqueeItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <span
+                      key={`${item.id}-clone`}
+                      className="inline-flex items-center gap-2 whitespace-nowrap text-[11.5px] sm:text-xs font-medium tracking-[0.015em] text-white"
+                    >
+                      <Icon className="w-3.5 h-3.5 text-sky-100 shrink-0" strokeWidth={2} aria-hidden="true" />
+                      <span>{item.text}</span>
+                      <span aria-hidden="true" className="ml-6 w-1 h-1 rounded-full bg-white/55 shrink-0" />
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="hidden md:flex items-center gap-4 text-white/95 whitespace-nowrap shrink-0">
+            <Link to={accountHref} className="hover:text-sky-100 flex items-center gap-1 transition-colors">
+              <User className="w-3.5 h-3.5 text-sky-100" aria-hidden="true" />
               {user ? t('nav.account') : t('auth.signInBtn')}
             </Link>
           </div>
@@ -270,12 +344,12 @@ export default function Header() {
                 <Link
                   key={item.key}
                   to={item.to}
-                  className="group inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-slate-200/90 dark:border-slate-700 bg-slate-50/70 dark:bg-[#131d31] hover:bg-blue-50/70 dark:hover:bg-slate-800 hover:border-[#0e74e4]/50 dark:hover:border-sky-400/50 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#0b63ce] dark:hover:text-sky-300 whitespace-nowrap shrink-0 transition-all duration-150"
+                  className="group inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#131d31] hover:bg-sky-50/85 dark:hover:bg-slate-800 hover:border-sky-300/80 dark:hover:border-sky-400/50 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#0b63ce] dark:hover:text-sky-300 whitespace-nowrap shrink-0 transition-colors duration-150"
                 >
                   {Icon && (
                     <Icon
-                      className="w-3.5 h-3.5 tv-quick-nav-icon group-hover:scale-105 transition-transform duration-150 shrink-0"
-                      strokeWidth={1.85}
+                      className="w-3.5 h-3.5 text-[#0b63ce] dark:text-sky-400 group-hover:text-[#084ca0] dark:group-hover:text-sky-300 transition-colors duration-150 shrink-0"
+                      strokeWidth={1.9}
                     />
                   )}
                   <span>{t(`nav.${item.key}`, item.label)}</span>
@@ -487,9 +561,9 @@ export default function Header() {
         </div>
       </header>
 
-      {/* Mobile / Tablet Compact Search + Quick Links + Swipeable Categories */}
-      <div className="lg:hidden bg-white dark:bg-[#0b1220] border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 py-2.5 space-y-2.5">
-        <form onSubmit={handleSearchSubmit} className="md:hidden relative flex items-center">
+      {/* Mobile Compact Search Only (categories live inside hamburger menu drawer) */}
+      <div className="md:hidden bg-white dark:bg-[#0b1220] border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 py-2.5">
+        <form onSubmit={handleSearchSubmit} className="relative flex items-center">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
           <input
             type="search"
@@ -499,19 +573,6 @@ export default function Header() {
             className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#131d31] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#0e74e4]"
           />
         </form>
-        {/* Swipeable Mobile Category Pills */}
-        <div className="touch-scroll-x no-scrollbar flex items-center gap-1.5 -mx-3 px-3 sm:-mx-4 sm:px-4 pb-0.5">
-          {activeCategories.map((cat) => (
-            <Link
-              key={cat.slug}
-              to={`/category/${cat.slug}`}
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-[#0e1625] text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
-            >
-              <CategoryIcon name={cat.icon} className="w-3.5 h-3.5 text-slate-500 dark:text-sky-400" />
-              <span>{catName(cat.slug, cat.name)}</span>
-            </Link>
-          ))}
-        </div>
       </div>
 
       {/* Mobile Drawer Navigation with Tap-to-Expand Categories */}
@@ -544,7 +605,7 @@ export default function Header() {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto py-3 px-3 space-y-1">
+            <div className="flex-1 overflow-y-auto overscroll-contain py-3 px-3 space-y-1">
               {/* Quick Preferences Row inside Mobile Drawer */}
               <div className="grid grid-cols-2 gap-2 px-1 pb-3 border-b border-slate-100 dark:border-slate-800 mb-2">
                 <button
@@ -568,7 +629,7 @@ export default function Header() {
               <p className="px-2 pt-1 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 {t('nav.quickAccess')}
               </p>
-              <div className="grid grid-cols-2 gap-1.5 px-1 pb-2">
+              <div className="grid grid-cols-2 gap-2 px-1 pb-2">
                 {QUICK_ACCESS_LINKS.map((item) => {
                   const Icon = QUICK_ICON_MAP[item.key];
                   return (
@@ -576,9 +637,9 @@ export default function Header() {
                       key={item.key}
                       to={item.to}
                       onClick={() => setMobileMenuOpen(false)}
-                      className="flex items-center gap-1.5 px-3 py-2 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#131d31] text-xs font-semibold text-slate-800 dark:text-slate-200"
+                      className="flex items-center gap-2 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-[#131d31] hover:border-sky-300 dark:hover:border-sky-500/50 text-xs font-semibold text-slate-800 dark:text-slate-200 transition-colors"
                     >
-                      {Icon && <Icon className="w-3.5 h-3.5 opacity-75 shrink-0" />}
+                      {Icon && <Icon className="w-4 h-4 text-[#0b63ce] dark:text-sky-400 shrink-0" strokeWidth={1.9} />}
                       <span className="truncate">{t(`nav.${item.key}`, item.label)}</span>
                     </Link>
                   );
@@ -588,6 +649,7 @@ export default function Header() {
               <p className="px-2 pt-4 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 {t('nav.categories')}
               </p>
+              <div className="space-y-1">
               {activeCategories.map((cat) => {
                 const isExpanded = expandedMobileCat === cat.slug;
                 return (
@@ -596,10 +658,10 @@ export default function Header() {
                       type="button"
                       onClick={() => setExpandedMobileCat(isExpanded ? null : cat.slug)}
                       aria-expanded={isExpanded}
-                      className="w-full flex items-center justify-between px-2.5 py-2.5 rounded-lg text-sm font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      className="w-full min-h-[46px] flex items-center justify-between px-2.5 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:bg-slate-100 dark:active:bg-slate-800 transition-colors"
                     >
-                      <span className="flex items-center gap-2.5">
-                        <span className={`w-8 h-8 rounded-lg border flex items-center justify-center ${cat.tint}`}>
+                      <span className="flex items-center gap-3">
+                        <span className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${cat.tint}`}>
                           <CategoryIcon name={cat.icon} className="w-4 h-4" />
                         </span>
                         {catName(cat.slug, cat.name)}
@@ -633,6 +695,7 @@ export default function Header() {
                   </div>
                 );
               })}
+              </div>
 
               <div className="pt-4 mt-3 border-t border-slate-100 dark:border-slate-800">
                 <Link

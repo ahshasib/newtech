@@ -38,7 +38,7 @@ export default function MobileQuickNav() {
   return (
     <nav
       aria-label={t('nav.quickAccess')}
-      className="tv-mobile-quick-nav xl:hidden fixed inset-x-3 z-40 mx-auto max-w-md rounded-2xl border border-sky-200/80 dark:border-sky-400/25 bg-white/92 dark:bg-[#0c1424]/92 backdrop-blur-xl shadow-[0_12px_32px_-8px_rgba(11,99,206,0.22),0_4px_12px_-4px_rgba(15,23,42,0.12)] dark:shadow-[0_14px_34px_-8px_rgba(2,6,23,0.72),0_0_24px_-6px_rgba(14,165,233,0.22)]"
+      className="tv-mobile-quick-nav xl:hidden fixed inset-x-3 z-40 mx-auto max-w-md rounded-2xl border border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-[#0c1424]/95 backdrop-blur-xl shadow-[0_8px_24px_-8px_rgba(15,23,42,0.14)] dark:shadow-[0_10px_28px_-8px_rgba(2,6,23,0.65)]"
     >
       <div className="grid grid-cols-4 gap-1 p-1.5">
         {QUICK_ACCESS_LINKS.map((item) => {
@@ -59,23 +59,23 @@ export default function MobileQuickNav() {
               aria-label={fullLabel}
               aria-current={active ? 'page' : undefined}
               title={fullLabel}
-              className={`group relative flex flex-col items-center justify-center gap-1 min-w-0 min-h-[54px] px-1 py-1.5 rounded-xl transition-all duration-200 active:scale-[0.96] ${
+              className={`group relative flex flex-col items-center justify-center gap-1 min-w-0 min-h-[54px] px-1 py-1.5 rounded-xl transition-colors duration-150 active:scale-[0.97] ${
                 active
-                  ? 'bg-gradient-to-b from-sky-50 to-blue-100/80 dark:from-sky-500/22 dark:to-blue-600/14 text-[#0b63ce] dark:text-sky-300 ring-1 ring-sky-300/75 dark:ring-sky-400/40'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-sky-50/70 dark:hover:bg-slate-800/60 hover:text-[#0b63ce] dark:hover:text-sky-300'
+                  ? 'bg-sky-50 dark:bg-sky-500/15 text-[#0b63ce] dark:text-sky-300 ring-1 ring-sky-200/80 dark:ring-sky-400/30'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-[#0b63ce] dark:hover:text-sky-300'
               }`}
             >
               {Icon && (
                 <span
-                  className={`relative flex items-center justify-center w-6 h-6 rounded-lg transition-transform duration-200 group-hover:-translate-y-0.5 ${
+                  className={`flex items-center justify-center w-6 h-6 rounded-lg transition-colors duration-150 ${
                     active ? 'tv-quick-nav-icon-wrap--active' : 'tv-quick-nav-icon-wrap'
                   }`}
                 >
                   <Icon
-                    className={`w-[19px] h-[19px] shrink-0 transition-all duration-200 ${
+                    className={`w-[18px] h-[18px] shrink-0 transition-colors duration-150 ${
                       active ? 'tv-quick-nav-icon tv-quick-nav-icon--active' : 'tv-quick-nav-icon'
                     }`}
-                    strokeWidth={active ? 2.15 : 1.85}
+                    strokeWidth={active ? 2.1 : 1.85}
                   />
                 </span>
               )}
